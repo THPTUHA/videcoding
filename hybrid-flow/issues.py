@@ -146,7 +146,7 @@ def parse(row, source, name):
 def task_text(raw):
     if not isinstance(raw, str) or len(raw) > 4000:
         raise ValueError("Kế hoạch quá dài.")
-    data = json.loads(raw)
+    data = providers.parse_json(raw)
     if not isinstance(data, dict) or set(data) != {"steps", "tests"}:
         raise ValueError("Sai định dạng kế hoạch.")
     lines = []
@@ -191,16 +191,26 @@ class History:
     """Persist hashes and state only. Outstanding approvals never survive restart."""
     def __init__(self, base):
         self.path = base/"issues.sqlite3"
-        self.write("""CREATE TABLE IF NOT EXISTS issues (
-            digest TEXT PRIMARY KEY, project TEXT, number INTEGER, status TEXT, stamp INTEGER)""")
+        with self._connect() as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS issues (
+                digest TEXT PRIMARY KEY, project TEXT, number INTEGER, status TEXT, stamp INTEGER)""")
+            db.execute("CREATE INDEX IF NOT EXISTS issues_stamp ON issues(stamp DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS issues_lookup ON issues(project, number, status)")
         self.path.chmod(0o600)
 
+    def _connect(self):
+        conn = sqlite3.connect(self.path, timeout=5)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return closing(conn)
+
     def write(self, sql, args=()):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with self._connect() as db, db:
             return db.execute(sql, args).rowcount
 
     def seen(self, digest):
-        with closing(sqlite3.connect(self.path)) as db:
+        with self._connect() as db:
             return db.execute("SELECT 1 FROM issues WHERE digest=?", (digest,)).fetchone() is not None
 
     def begin(self, name, issue):
@@ -211,7 +221,7 @@ class History:
         self.write("UPDATE issues SET status=?,stamp=? WHERE digest=?", (status, int(time.time()), digest))
 
     def recent(self):
-        with closing(sqlite3.connect(self.path)) as db:
+        with self._connect() as db:
             return db.execute("SELECT project,number,status FROM issues ORDER BY stamp DESC,rowid DESC LIMIT 15").fetchall()
 
 
@@ -294,7 +304,7 @@ class Monitor:
                     prompt = PROMPT + json.dumps(dict(title=issue.title, body=issue.body,
                                                       files=spec["paths"]), ensure_ascii=False)
                     raw=metering.invoke(worker,item.key,mode,"plan",providers.complete,mode,
-                                        worker.ready[mode],spec["model"],prompt,keep=1,project=name)
+                                        worker.ready[mode],spec["model"],prompt,keep=1,project=name,kw={"json_mode":True})
                     task = task_text(raw)
                     if self.stop.is_set():
                         raise RuntimeError()

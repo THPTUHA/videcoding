@@ -49,7 +49,7 @@ hybrid_python() {
 }
 
 hybrid_bootstrap() {
-    local hybrid_os hybrid_cpu hybrid_interactive=0 answer distro packages="" arg
+    local hybrid_os hybrid_cpu hybrid_interactive=0 answer distro packages="" arg mode="${1:-check}"
     hybrid_os=$(uname -s)
     hybrid_cpu=$(uname -m)
     case "$hybrid_cpu" in arm64|aarch64|x86_64|amd64) ;; *) echo "CPU chưa hỗ trợ · $hybrid_cpu" >&2; return 1 ;; esac
@@ -59,7 +59,7 @@ hybrid_bootstrap() {
         *) echo "Hệ điều hành chưa hỗ trợ · $hybrid_os" >&2; return 1 ;;
     esac
     export PATH
-    case "$1" in
+    case "$mode" in
         setup|remote) hybrid_interactive=1 ;;
         deps) for arg in "$@"; do
             case "$arg" in --apply|--repair|--upgrade) hybrid_interactive=1 ;; esac
@@ -88,12 +88,15 @@ hybrid_bootstrap() {
         fi
     else
         if ! hybrid_python; then packages="python3 python3-venv ca-certificates"; fi
-        if [[ "$1" == remote ]]; then
+        if [[ "$mode" == remote ]]; then
             command -v tar >/dev/null || packages="$packages tar"
             command -v gzip >/dev/null || packages="$packages gzip"
         fi
         if [[ -n "$packages" ]]; then
-            distro=$( . /etc/os-release && printf '%s' "$ID" )
+            distro=""
+            if [[ -r /etc/os-release ]]; then
+                distro=$( . /etc/os-release && printf '%s' "${ID:-}" )
+            fi
             case "$distro" in ubuntu|debian) ;; *) echo 'Cần Ubuntu hoặc Debian để cài bằng apt.' >&2; return 1 ;; esac
             hybrid_confirm "Cài phần nền còn thiếu qua sudo apt-get trên $distro · $packages?" || return 1
             command -v sudo >/dev/null || { echo 'Cần quản trị viên cấp quyền sudo cho tài khoản này.' >&2; return 1; }

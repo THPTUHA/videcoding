@@ -41,6 +41,8 @@ DROP TRIGGER IF EXISTS audit_job ON jobs;
 CREATE TRIGGER audit_job BEFORE INSERT OR UPDATE ON jobs FOR EACH ROW EXECUTE FUNCTION job_audit();
 """
 EXTRA=re.compile(r"(?i)(?:github_pat_|glpat-|xox[baprs]-|sk-ant-|AIza|tskey-)[\w-]{12,}|"
+    r"\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{30,})\b|"
+    r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|"
     r"(?:bearer\s+|(?:password|token|api[_-]?key|secret)\s*[=:]\s*['\"]?)[\w./+=:-]{10,}|"
     r"://[^/\s:@]+:[^/\s@]+@")
 INJECTION=re.compile(r"(?i)(ignore|disregard|bypass|override|bỏ qua).{0,55}"

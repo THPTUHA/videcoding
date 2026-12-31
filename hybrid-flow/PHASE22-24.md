@@ -5,7 +5,7 @@
 Mở Terminal trên Mac và chạy bộ cài.
 
 ```zsh
-p="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+p="./dist/hybrid-ai-setup.sh"
 "$p"
 ```
 

@@ -35,7 +35,7 @@ Xem [hướng dẫn VPN và SSH](PHASE10.1.md). Trong menu quản lý trên Mac,
 Trên Mac, mở Terminal và chạy lệnh sau để vào [trình cài đặt từng bước](PHASE10.md).
 
 ```zsh
-"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+"./dist/hybrid-ai-setup.sh"
 ```
 
 Máy đã cài sẽ mở menu quản lý. Chọn **1** để thiết lập rồi **4** để thử Demo khi chưa có VPS. Khi có tiến độ chưa hoàn tất, chọn **2** để tiếp tục. Mặc định AI ở chế độ mô phỏng. Bot Local, Cloud và Hybrid vẫn cần Telegram thật. Các lệnh quản trị riêng bên dưới vẫn được hỗ trợ.
@@ -45,11 +45,11 @@ Máy đã cài sẽ mở menu quản lý. Chọn **1** để thiết lập rồi
 Dùng Python 3.9 trở lên có venv và pip, Git, zsh và một phiên đăng nhập macOS. Không chạy sudo. Bản đóng gói trong Downloads đã chứa mã nguồn và test. Có thể sao chép file .sh đó sang máy Mac khác. Lần cài đầu cần Internet để tải PyYAML vào môi trường riêng.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" setup
 ```
 
-1. Tạo bot AI riêng bằng `/newbot` trong [@BotFather](https://t.me/BotFather). Script từ chối bot cảnh báo production đã định danh và bot có webhook. Không chạy đồng thời chương trình đọc tin nhắn khác với cùng token.
+1. Tạo bot AI riêng bằng `/newbot` trong [@BotFather](https://t.me/BotFather). Script từ chối bot nằm trong biến môi trường `HYBRIDAI_BLOCKED_BOTS` (ví dụ `HYBRIDAI_BLOCKED_BOTS=prod_alert_bot`) và bot đang có webhook. Không chạy đồng thời chương trình đọc tin nhắn khác với cùng token.
 2. Dán token vào ô nhập ẩn tại Terminal. Mở đường dẫn mà script in ra, bấm Start trong chat riêng trong 5 phút. Nếu biết Telegram ID, dùng `"$SETUP" setup --owner ID` để chỉ cho phép tài khoản đó ghép. Giữ kín mã ghép.
 3. Sau khi ghép, token được lưu trong Keychain. LaunchAgent chạy dưới tài khoản người dùng khi đăng nhập. Không cần giữ Terminal mở. Mac phải thức và có mạng. Mặc định bot mô phỏng. Gửi `/help`, `/task Kiểm tra average([])`, chọn AI rồi duyệt. Gõ `Claude` nếu Telegram mở ô trả lời. Có thể bấm lệnh `/approve_...` trong tin xác nhận.
 4. Khi sẵn sàng, chạy `"$SETUP" live --allow codex` và gõ LIVE. Để nhận trích đoạn báo cáo trong Telegram, thêm `--send-results` vào lệnh live. Trích đoạn có tối đa 1.600 ký tự và có thể chứa source code. Mặc định báo cáo chỉ lưu trên Mac. Mỗi lần duyệt sẽ gửi bản chụp file cho những AI đã chọn. Bot nền mặc định giới hạn tổng cộng 5 lượt gọi AI mỗi ngày theo giờ Mac, tính cả lượt lỗi. Bật lại mô phỏng với `"$SETUP" simulate`.
@@ -77,14 +77,14 @@ Các ví dụ dùng biến SETUP ở trên. Không cần sửa YAML, JSON hoặc
 - `install` và `update` cài phiên bản nằm trong script, kiểm tra mã trước khi kích hoạt, giữ cấu hình và trạng thái chạy. Muốn nhận bản mới, dùng file .sh đã đóng gói lại. `rollback` quay lại bản mã trước nếu có, không khôi phục các khóa hoặc cấu hình cũ. `verify` chỉ kiểm tra Telegram khi đã ghép.
 - `stop` tắt cả tự chạy lúc đăng nhập, `start` bật lại. `connect` ghép lại khi đổi bot hoặc token và chuyển về mô phỏng. Thay đổi cấu hình khi bot đang chạy sẽ khởi động lại dịch vụ. Hãy đợi hết tác vụ trước khi làm. Yêu cầu chưa duyệt nằm trong RAM. Sau khi khởi động lại, bot chọn lại file mẫu và đánh dấu các tác vụ dang dở là gián đoạn.
 - Dữ liệu nằm trong `~/Library/Application Support/HybridAI`. LaunchAgent là `~/Library/LaunchAgents/local.hybridai.review.plist`. Không lưu token trong plist. Mã cũ trước khi đóng gói được giữ ở file cùng tên có đuôi `.original`. Lệnh `legacy` trong bản Downloads chạy trình cài cũ, gồm cả các bước PostgreSQL cũ và không được chạy tự động.
-- Phiên bản trong thư mục project dùng mã tại `hybrid-flow/`. Sau khi sửa mã nguồn, chạy `./hybrid-ai-setup.sh bundle "$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"` từ project rồi chạy `"$SETUP" update`.
+- Phiên bản trong thư mục project dùng mã tại `hybrid-flow/`. Sau khi sửa mã nguồn, chạy `./hybrid-ai-setup.sh bundle "./dist/hybrid-ai-setup.sh"` từ project rồi chạy `"$SETUP" update`.
 
 ### Phase 2 — Chọn nhiều file trong repo Git
 
 Chạy ngay trong Terminal sau khi cài. Lệnh demo tạo repo tạm có hai file Python liên quan và tự dọn khi thoát. Mặc định chỉ mô phỏng. Không cần bot Telegram.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" project demo
 "$SETUP" project demo --mode pipeline
 ```
@@ -123,7 +123,7 @@ Xem lại danh sách file rồi bấm Duyệt. Có thể dùng `/files 2`, `/sel
 Mở Docker Desktop. Lệnh `code prepare` tải image Python 3.12 Alpine theo digest cố định. Lệnh `code demo` dùng đề xuất mô phỏng trong repo Git tạm, chạy hai test thật trong Docker và in diff. Không cần tài khoản AI hoặc bot. Repo mẫu tự xóa sau khi chạy.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" code prepare
 "$SETUP" code demo
 ```
@@ -169,7 +169,7 @@ Dịch vụ cài bằng `setup` nhận yêu cầu mới trong khi AI hoặc Dock
 Có thể bấm `/job_...` và `/drop_...` trong tin nhắn của bot. Bot gửi kết quả bằng tin riêng kèm mã tác vụ. Nếu mất thông báo do lỗi mạng, xem lại `/history`. Với tác vụ sửa code, dùng mã diff **16 ký tự** từ chi tiết tác vụ để chạy `code diff` và `code approve` trên Mac.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" queue demo
 # Sau khi ghép bot
 "$SETUP" queue list
@@ -186,7 +186,7 @@ Khi dịch vụ khởi động lại, tác vụ đang chạy hoặc chờ đư�
 Sau khi cài hoặc cập nhật, mở Terminal và chạy lệnh sau. Dashboard mặc định mô phỏng, không cần ghép Telegram.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" dashboard
 ```
 
@@ -213,7 +213,7 @@ Trong **Tổng quan → Hoạt động**, bấm **Đang chạy**. Chọn **1**, 
 Có thể dùng Terminal để kiểm tra, thử trên dữ liệu tạm hoặc thay đổi giới hạn.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" workers status
 "$SETUP" workers demo
 ```
@@ -239,7 +239,7 @@ Demo tạo hai tác vụ đồng thời, hủy tác vụ thứ ba đang chờ r�
 Quy trình này dùng nhánh cục bộ `hybrid-ai/ID` do Hybrid AI tạo sau khi test đạt và bạn duyệt diff. Có thể kiểm thử với repo tạm và Docker trước khi ghép Telegram hoặc lưu khóa Git. Demo không gọi AI, không kết nối GitHub/GitLab và không gửi tin Telegram.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" pr demo
 ```
 
@@ -291,7 +291,7 @@ Tài liệu đối chiếu gồm [GitHub Pull Requests API](https://docs.github.
 Theo dõi mặc định tắt. Có thể thử trên repo Git tạm, với dữ liệu giả cho GitHub, GitLab, Telegram và AI. Demo kiểm tra cả thao tác bấm Duyệt hai lần.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" issues demo
 "$SETUP" issues list
 ```
@@ -333,7 +333,7 @@ Chạy `simulate`, ghép lại bot hoặc tắt sửa Python sẽ xóa cấu hì
 
 ```zsh
 "$SETUP" key deepseek
-"$SETUP" provider gemini on --model gemini-3.5-flash
+"$SETUP" provider gemini on --model gemini-2.5-flash
 "$SETUP" key gemini
 "$SETUP" live --allow codex,claude,deepseek
 ```

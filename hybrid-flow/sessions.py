@@ -147,47 +147,52 @@ def pane(path):
         with peer.makefile("rwb") as stream:
             req=receive(stream)
             print("HybridAI",req["id"],req["ai"],"· chỉ xem tiến độ",flush=True)
-            proc=subprocess.Popen(req["argv"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL,start_new_session=True,env=req["env"])
-            try:
-                first=True
-                paused=False
-                last=None
-                started=time.monotonic()
-                while time.monotonic()-started<req["wall"]:
-                    command=receive(stream)
-                    if command=="stop":
+            with tempfile.TemporaryFile() as prompt_file, tempfile.TemporaryFile() as err_file:
+                prompt_file.write(req["prompt"].encode())
+                prompt_file.flush()
+                prompt_file.seek(0)
+                proc=subprocess.Popen(req["argv"],stdin=prompt_file,stdout=subprocess.PIPE,
+                                      stderr=err_file,start_new_session=True,env=req["env"])
+                try:
+                    paused=False
+                    last=None
+                    started=time.monotonic()
+                    while time.monotonic()-started<req["wall"]:
+                        command=receive(stream)
+                        if command=="stop":
+                            with suppress(ProcessLookupError):
+                                os.killpg(proc.pid,signal.SIGKILL)
+                            proc.wait()
+                            packet(stream,dict(state="stopped"))
+                            return
+                        if command not in ("run","pause"):
+                            raise ValueError()
+                        if paused!=(command=="pause"):
+                            paused=not paused
+                            os.killpg(proc.pid,signal.SIGSTOP if paused else signal.SIGCONT)
+                        state="paused" if paused else "running"
+                        elapsed=int(time.monotonic()-started)
+                        if last!=(state,elapsed):
+                            print(f"{elapsed:3}s · {LABEL[state]}",flush=True)
+                            last=(state,elapsed)
+                        try:
+                            output,_=proc.communicate(timeout=.25)
+                        except subprocess.TimeoutExpired:
+                            packet(stream,dict(state=state))
+                            continue
+                        if proc.returncode or not output.strip() or len(output)>2_000_000:
+                            err_file.seek(0,os.SEEK_END)
+                            err_file.seek(max(0,err_file.tell()-2048))
+                            tail=err_file.read(2048).decode("utf-8","replace")
+                            packet(stream,dict(state="failed",code=proc.returncode,err=tail))
+                        else:
+                            packet(stream,dict(state="done",output=output.decode("utf-8","replace")))
+                        return
+                finally:
+                    if proc.returncode is None:
                         with suppress(ProcessLookupError):
                             os.killpg(proc.pid,signal.SIGKILL)
                         proc.wait()
-                        packet(stream,dict(state="stopped"))
-                        return
-                    if command not in ("run","pause"):
-                        raise ValueError()
-                    if paused!=(command=="pause"):
-                        paused=not paused
-                        os.killpg(proc.pid,signal.SIGSTOP if paused else signal.SIGCONT)
-                    state="paused" if paused else "running"
-                    elapsed=int(time.monotonic()-started)
-                    if last!=(state,elapsed):
-                        print(f"{elapsed:3}s · {LABEL[state]}",flush=True)
-                        last=(state,elapsed)
-                    try:
-                        output,_=proc.communicate(req["prompt"].encode() if first else None,timeout=.25)
-                    except subprocess.TimeoutExpired:
-                        first=False
-                        packet(stream,dict(state=state))
-                        continue
-                    if proc.returncode or not output.strip() or len(output)>2_000_000:
-                        packet(stream,dict(state="failed"))
-                    else:
-                        packet(stream,dict(state="done",output=output.decode("utf-8","replace")))
-                    return
-            finally:
-                if proc.returncode is None:
-                    with suppress(ProcessLookupError):
-                        os.killpg(proc.pid,signal.SIGKILL)
-                    proc.wait()
 
 
 class Timer:
@@ -247,6 +252,8 @@ def run(manager,key,ai,argv,prompt,env):
                             raise Stopped()
                         state=report["state"]
                         if state=="failed":
+                            import providers
+                            providers.log_cli_error(ai,report.get("code"),report.get("err",""),prompt)
                             raise RuntimeError("CLI không trả kết quả.")
                         if state=="done":
                             while timer.alive(action=="pause"):

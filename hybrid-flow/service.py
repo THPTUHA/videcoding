@@ -1,5 +1,6 @@
 """Unattended worker and interactive enrollment for a dedicated Telegram bot."""
 import argparse
+from contextlib import suppress
 from datetime import date
 import fcntl
 import getpass
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import time
@@ -39,21 +41,30 @@ BUDGET = BASE/"usage.json"
 
 
 def keychain_read(service):
-    result = subprocess.run([SECURITY, "find-generic-password", "-s", service, "-w"],
-                            capture_output=True, timeout=20)
-    if result.returncode:
-        raise ValueError("Không đọc được Keychain. Mở khóa tài khoản và ghép lại nếu cần.")
-    return result.stdout.decode().strip()
+    for args in (["-a", "hybrid-ai", "-s", service, "-w"], ["-s", service, "-w"]):
+        result = subprocess.run([SECURITY, "find-generic-password", *args],
+                                capture_output=True, timeout=20)
+        if result.returncode == 0:
+            return result.stdout.decode().strip()
+    raise ValueError("Không đọc được Keychain. Mở khóa tài khoản và ghép lại nếu cần.")
 
 
 def keychain_write(service, value):
     # Use stdin, never command line arguments, files, or shell expansion.
-    if not re.fullmatch(r"hybrid-ai\.[a-z0-9.-]+", service) or not re.fullmatch(r"[A-Za-z0-9:_=.\-]+", value):
+    if not re.fullmatch(r"hybrid-ai\.[a-z0-9.-]+", service) or not re.fullmatch(r"[A-Za-z0-9:_=.\-+/]+", value):
         raise ValueError("Tên mục hoặc định dạng secret không hợp lệ.")
     command = f"add-generic-password -U -a hybrid-ai -s {service} -w {value}\n"
     result = subprocess.run([SECURITY, "-i"], input=command.encode(), capture_output=True, timeout=30)
     if result.returncode or keychain_read(service) != value:
         raise ValueError("Không lưu được vào Keychain.")
+
+
+def keychain_delete(service):
+    if not re.fullmatch(r"hybrid-ai\.[a-z0-9.-]+", service) or not Path(SECURITY).exists():
+        return
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run([SECURITY, "delete-generic-password", "-a", "hybrid-ai", "-s", service],
+                       capture_output=True, timeout=15)
 
 
 def secret(prompt):
@@ -68,8 +79,13 @@ def identity(api):
     bot = api.call("getMe")
     if not bot.get("is_bot") or not bot.get("username"):
         raise ValueError("Không xác minh được bot.")
-    if bot["username"].casefold() == "onstudy_canhbao_bot":
-        raise ValueError("Đây là bot cảnh báo production. Dùng bot AI riêng từ @BotFather.")
+    blocked = {
+        name.strip().lstrip("@").casefold()
+        for name in os.environ.get("HYBRIDAI_BLOCKED_BOTS", "").split(",")
+        if name.strip()
+    }
+    if bot["username"].casefold() in blocked:
+        raise ValueError("Bot này thuộc danh sách chặn. Dùng bot AI riêng từ @BotFather.")
     if api.call("getWebhookInfo").get("url"):
         raise ValueError("Bot đang dùng webhook. Giữ nguyên webhook, hãy chọn bot riêng.")
     return bot
@@ -391,7 +407,8 @@ class DailyWorker(flow.Worker):
                 if req.studio and type(exc) is ValueError and str(exc).startswith(("Review ","HEAD ","Diff ","Cần chọn ","AI trả")):
                     return str(exc)
                 return "Không hoàn tất được lượt AI. Kiểm tra cấu hình, kết quả và ngân sách."
-            except Exception:
+            except Exception as exc:
+                print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "code AI error", type(exc).__name__, flush=True)
                 return "AI không trả được bản sửa. Kiểm tra kết nối và tài khoản."
             self.progress("Tạo worktree và Git diff")
             self.job, self.passed = coding.execute(req, response, progress=self.progress)
@@ -407,7 +424,8 @@ class DailyWorker(flow.Worker):
             return reply
         except ValueError as exc:
             return str(exc) if type(exc) is ValueError else "Dữ liệu không hợp lệ."
-        except (OSError, subprocess.SubprocessError, RuntimeError):
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "code exec error", type(exc).__name__, flush=True)
             return "Không hoàn tất được bản sửa. Kiểm tra Git, Docker và quyền ghi trên Mac."
 
     def refresh(self):
@@ -543,13 +561,20 @@ def commands(registry, worker, queue=None):
             if planning:
                 text="/code "+roles["planner"]+" "+text[6:]
             else:
+                plan_key=text[11:]
                 with worker.plan_lock:
-                    record=worker.plans.pop(text[11:],None)
-                if not record or record[0]<=time.monotonic():
+                    record=worker.plans.get(plan_key)
+                    if record and record[0]<=time.monotonic():
+                        worker.plans.pop(plan_key,None)
+                        record=None
+                if not record:
                     return "Không có kế hoạch còn hiệu lực."
                 _,prior,task=record
                 if prior.project!=project_name or prior.files!=(worker.content if active else {registry[project_name]["file"]:worker.content}):
                     return "Dự án hoặc phạm vi đã đổi."
+                with worker.plan_lock:
+                    if worker.plans.pop(plan_key,None) is None:
+                        return "Không có kế hoạch còn hiệu lực."
                 text="/code "+roles["coder"]+" "+task
         parts = text.split(maxsplit=2)
         if parts[:1] == ["/code"]:
@@ -623,28 +648,36 @@ def bot_registry(settings):
 
 
 def serve(settings):
-    with (BASE/"worker.lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        api,config,ready=prepare(settings)
-        settings=dict(settings,projects=bot_registry(settings))
-        session=flow.Session(config,ready,remote=True,owner=settings["owner"],label="sample · example.py")
-        session.pair=None  # Enrollment above already verified the private Telegram user.
-        worker=DailyWorker(config,ready,flow.snapshot(flow.SAMPLE),settings["live"])
-        worker.local_sessions=sessions.Manager()
-        worker.resume_projects=settings["projects"]
-        worker.include_results=settings["send_results"]
-        worker.scope = session.label
-        mode="THẬT" if settings["live"] else "MÔ PHỎNG"
-        with tasks.TaskQueue(ledger(settings), worker, source="Telegram") as queue, \
-                issues.Monitor(settings, api, queue, keychain_read) as monitor:
-            session.publication=lambda u: pulls.decide(u,settings,api) or monitor.decide(u)
-            session.project_command=commands(settings["projects"],worker,queue)
-            print("Đã khởi động", mode, flush=True)
-            atomic(BASE/"ready",str(os.getpid()).encode())
-            try:
-                flow.poll(api,session,mode,lambda _:False,queue.submit,tasks=queue)
-            finally:
-                (BASE/"ready").unlink(missing_ok=True)
+    deploy.trim_log(deploy.LOG)
+    previous = signal.getsignal(signal.SIGTERM)
+    def handle_term(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, handle_term)
+    try:
+        with (BASE/"worker.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            api,config,ready=prepare(settings)
+            settings=dict(settings,projects=bot_registry(settings))
+            session=flow.Session(config,ready,remote=True,owner=settings["owner"],label="sample · example.py")
+            session.pair=None  # Enrollment above already verified the private Telegram user.
+            worker=DailyWorker(config,ready,flow.snapshot(flow.SAMPLE),settings["live"])
+            worker.local_sessions=sessions.Manager()
+            worker.resume_projects=settings["projects"]
+            worker.include_results=settings["send_results"]
+            worker.scope = session.label
+            mode="THẬT" if settings["live"] else "MÔ PHỎNG"
+            with tasks.TaskQueue(ledger(settings), worker, source="Telegram") as queue, \
+                    issues.Monitor(settings, api, queue, keychain_read) as monitor:
+                session.publication=lambda u: pulls.decide(u,settings,api) or monitor.decide(u)
+                session.project_command=commands(settings["projects"],worker,queue)
+                print("Đã khởi động", mode, flush=True)
+                atomic(BASE/"ready",str(os.getpid()).encode())
+                try:
+                    flow.poll(api,session,mode,lambda _:False,queue.submit,tasks=queue)
+                finally:
+                    (BASE/"ready").unlink(missing_ok=True)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def main():

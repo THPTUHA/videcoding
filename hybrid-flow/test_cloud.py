@@ -85,6 +85,85 @@ class CloudTests(unittest.TestCase):
             self.assertFalse(hub.incoming(db,update,7,42))
         db.execute.assert_not_called()
 
+    def test_compose_secrets_hub_guards_and_channel_port(self):
+        self.assertIn("POSTGRES_PASSWORD_FILE: /run/secrets/admin", cloud.COMPOSE)
+        self.assertNotIn("ADMIN_PASSWORD", cloud.COMPOSE)
+        self.assertNotIn("APP_SECRET", cloud.COMPOSE)
+        a = dict(node="mac", project="app", scope=dict(repository="1"*64, base="a"*40))
+        b = dict(node="linux", project="app", scope=dict(repository="2"*64, base="b"*40))
+        c = dict(node="linux", project="other", scope=dict(repository="1"*64, base="c"*40))
+        self.assertFalse(hub.repo_match(a, b))
+        self.assertTrue(hub.repo_match(a, c))
+        self.assertTrue(hub.repo_match(a, dict(a)))
+        ip = "198.51.100.9"
+        hub.AUTH_FAILS.pop(ip, None)
+        for _ in range(10):
+            self.assertFalse(hub.auth_limited(ip))
+            hub.auth_failed(ip)
+        self.assertTrue(hub.auth_limited(ip))
+        hub.AUTH_FAILS.pop(ip, None)
+        with patch("node.subprocess.Popen") as popen:
+            popen.return_value.poll.return_value = 1
+            with self.assertRaises(RuntimeError), node.channel("user@example.org", port=19999):
+                pass
+            cmd = popen.call_args.args[0]
+            self.assertTrue(any(arg.endswith(":127.0.0.1:19999") for arg in cmd))
+
+    def test_hub_error_codes_worker_rate_limit_and_production_hardening(self):
+        import io
+        import operations
+        self.assertIn("mem_limit:", cloud.COMPOSE)
+        self.assertIn("pids_limit:", cloud.COMPOSE)
+        self.assertIn("max-size:", cloud.COMPOSE)
+        self.assertIn("psycopg[binary,pool]==", cloud.DOCKERFILE)
+        self.assertIn("CREATE INDEX IF NOT EXISTS jobs_owner_recent", hub.SCHEMA)
+        self.assertGreater(
+            hub.SCHEMA.index("CREATE INDEX IF NOT EXISTS jobs_state_updated"),
+            hub.SCHEMA.index("ADD COLUMN IF NOT EXISTS updated"),
+        )
+        ip = "198.51.100.11"
+        hub.WORKER_AUTH_FAILS.pop(ip, None)
+        def post(body=b'{"op":"ping"}', auth="Bearer " + TOKEN, rpc_effect=None):
+            handler = object.__new__(hub.Handler)
+            handler.path = "/worker"
+            handler.command = "POST"
+            handler.client_address = (ip, 12345)
+            handler.connection = Mock()
+            handler.headers = {"Authorization": auth, "Content-Length": str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            statuses = []
+            handler.respond = lambda status, b=b"", m="application/json": statuses.append((status, b))
+            ctx = Mock()
+            ctx.__enter__ = Mock(return_value=Mock())
+            ctx.__exit__ = Mock(return_value=False)
+            with patch("hub.connect", return_value=ctx), patch("hub.rpc", side_effect=rpc_effect), patch("hub.print"):
+                handler.do_POST()
+            return statuses[-1][0]
+        self.assertEqual(post(rpc_effect=ValueError("bad")), 400)
+        self.assertEqual(post(rpc_effect=PermissionError()), 403)
+        self.assertEqual(post(rpc_effect=OSError("db down")), 503)
+        for _ in range(19):
+            self.assertEqual(post(auth=""), 401)
+        self.assertEqual(post(rpc_effect=lambda *a: {"ok": True}), 429)
+        hub.WORKER_AUTH_FAILS.pop(ip, None)
+        # Watchdog URL validation
+        self.assertEqual(operations.validate_watchdog_url("https://hc-ping.com/abc-123"), "https://hc-ping.com/abc-123")
+        for bad in ("http://hc-ping.com/abc", "https://user:pass@hc-ping.com/abc", "not-a-url", ""):
+            with self.assertRaises(ValueError):
+                operations.validate_watchdog_url(bad)
+        # Linux key rotation removes old credential file
+        old = "hybrid-ai.node." + "a" * 24
+        new = "hybrid-ai.node." + "b" * 24
+        deploy.atomic(self.base / old, ("c" * 64).encode())
+        deploy.atomic(self.base / new, ("d" * 64).encode())
+        deploy.atomic(self.base / (old + ".rotating"), new.encode())
+        deploy.save_json(self.base / "node.json", dict(key=old, host="local", name="linux"))
+        with patch.object(deploy, "BASE", self.base), patch.object(node, "CONFIG", self.base / "node.json"), \
+                patch.object(node, "Client"), patch.object(node.sys, "platform", "linux"), patch("builtins.print"):
+            node.rotate()
+        self.assertFalse((self.base / old).exists())
+        self.assertTrue((self.base / new).exists())
+
 
 def make_client(name="mac",token=TOKEN):
     return node.Client(lambda:http.client.HTTPConnection("127.0.0.1",8080,timeout=10),name,token)

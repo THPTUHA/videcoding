@@ -25,18 +25,23 @@ class Ledger:
     def __init__(self, path):
         self.path = path
         with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             db.execute("""CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, providers TEXT NOT NULL,
                 project TEXT NOT NULL, base TEXT NOT NULL,
                 live INTEGER NOT NULL, created INTEGER NOT NULL, started INTEGER,
                 finished INTEGER, state TEXT NOT NULL, stage TEXT DEFAULT '',
                 artifact TEXT DEFAULT '')""")
+            db.execute("CREATE INDEX IF NOT EXISTS tasks_state_finished ON tasks(state, finished DESC)")
             db.execute("""CREATE TABLE IF NOT EXISTS polling (
                 singleton INTEGER PRIMARY KEY CHECK (singleton=1), next_id INTEGER, saved INTEGER)""")
         path.chmod(0o600)
 
     def connect(self):
-        return closing(sqlite3.connect(str(self.path), isolation_level=None, timeout=3))
+        conn = sqlite3.connect(str(self.path), isolation_level=None, timeout=5)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return closing(conn)
 
     def interrupt(self):
         with self.connect() as db:

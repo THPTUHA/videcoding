@@ -139,6 +139,38 @@ class BatchTests(unittest.TestCase):
                               meta=dict(tasks=TASKS)))[0],"failed")
             ai.assert_not_called()
 
+    def test_outer_slot_reused_when_first_task_finishes_early(self):
+        # With limit=2 and outer slot occupied by node.step, T1 finishes fast while T2 is running;
+        # T3 (depending only on T1) must immediately reuse the outer slot and run concurrently with T2.
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            pool=workers.Pool(base)
+            pool.resize(2)
+            req=coding.Request("app",base,"a"*40,{"a.py":"x=1","b.py":"y=1"})
+            item=flow.Pending("a"*16,"test",0,None,req)
+            outer=pool.claim([item],"Cloud")
+            self.assertIsNotNone(outer)
+            t2_and_t3=threading.Barrier(2,timeout=5)
+            def propose(ai,cred,model,instruction,ctx):
+                title=json.loads(instruction)["request"]
+                if title=="T1":
+                    return response("a.py","1","2")
+                t2_and_t3.wait()
+                return response("b.py","1","2") if title=="T2" else response("a.py","2","3")
+            worker=Mock(live=True,cloud_base=base,ready=MODELS)
+            worker.config.models=MODELS
+            tasks=[dict(title="T1",ai="codex",files=[1],after=[]),
+                   dict(title="T2",ai="claude",files=[2],after=[]),
+                   dict(title="T3",ai="codex",files=[1],after=[1])]
+            job=dict(scope=SCOPE,meta=dict(tasks=tasks))
+            try:
+                with patch.object(providers,"propose",side_effect=propose), \
+                        patch.object(coding,"test_changes",return_value=True):
+                    combined=batchworker.run_graph(worker,item,job)
+                self.assertEqual(combined,{"a.py":"x=3","b.py":"y=2"})
+            finally:
+                outer[2].close()
+
 
 def postgres():
     assert not (hub.PRIVATE/"bot.json").exists()

@@ -5,8 +5,11 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
+
+TRUSTED_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 MAX_FILES = 12
 MAX_BYTES = 48_000
@@ -32,12 +35,16 @@ SECRET = re.compile(
 )
 
 
+def git_bin():
+    return shutil.which("git", path=TRUSTED_PATH) or "/usr/bin/git"
+
+
 def git(root, *args, optional=False, input_data=None):
     result = subprocess.run(
-        ["/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+        [git_bin(), "--no-optional-locks", "-c", "core.fsmonitor=false",
          "-c", "core.hooksPath=/dev/null", "--literal-pathspecs",
          "-C", str(root), *args], capture_output=True, timeout=15, input=input_data,
-        env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+        env={"PATH": TRUSTED_PATH, "GIT_CONFIG_NOSYSTEM": "1",
              "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
              "GIT_NO_REPLACE_OBJECTS": "1"})
     if result.returncode:
@@ -86,7 +93,8 @@ def read_file(root, name):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError(f"{name} không phải văn bản UTF-8.") from None
-    if SECRET.search(text):
+    import guard
+    if guard.unsafe(text):
         raise ValueError(f"{name} có dấu hiệu chứa khóa hoặc mật khẩu. Hãy chọn file khác.")
     return text
 

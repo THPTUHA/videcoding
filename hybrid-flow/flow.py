@@ -34,7 +34,11 @@ def snapshot(path):
         data = source.read(48001)
     if not data or len(data) > 48000 or b"\0" in data:
         raise ValueError("Cần file UTF-8 từ 1 đến 48.000 byte.")
-    return data.decode("utf-8")
+    text = data.decode("utf-8")
+    import guard
+    if guard.unsafe(text):
+        raise ValueError("File có dấu hiệu chứa khóa hoặc mật khẩu.")
+    return text
 
 
 def save_report(report):
@@ -62,8 +66,14 @@ class Telegram:
             response = conn.getresponse()
             if response.status != 200:
                 raise RuntimeError(f"Telegram HTTP {response.status}. Kiểm tra token, kết nối và bot khác.")
-            data = json.load(response)
-            if not data.get("ok"):
+            raw = response.read(4_000_001)
+            if len(raw) > 4_000_000:
+                raise RuntimeError("Telegram phản hồi quá lớn.")
+            try:
+                data = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                raise RuntimeError("Telegram trả dữ liệu không hợp lệ.") from None
+            if not isinstance(data, dict) or not data.get("ok"):
                 raise RuntimeError("Telegram từ chối yêu cầu.")
             return data["result"]
         finally:
@@ -358,7 +368,7 @@ def poll(api, session, mode, confirm, run, tasks=None):
                                allowed_updates=["message", "callback_query"])
         except (OSError, http.client.HTTPException, RuntimeError) as exc:
             if not tasks or (isinstance(exc, RuntimeError) and
-                             not any(code in str(exc) for code in ("HTTP 5", "HTTP 429"))):
+                             not any(code in str(exc) for code in ("HTTP 5", "HTTP 429", "dữ liệu không hợp lệ"))):
                 raise
             time.sleep(delay)
             delay=min(60,delay*2)

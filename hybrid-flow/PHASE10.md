@@ -3,7 +3,7 @@
 Mở Terminal trên Mac và chạy một lệnh.
 
 ```zsh
-"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+"./dist/hybrid-ai-setup.sh"
 ```
 
 Nếu máy đã cài, chọn **1** để thiết lập hoặc đổi cấu hình. Máy mới hiện thẳng phần chọn kiến trúc. Nhấn Enter để dùng giá trị trong ngoặc vuông. Dùng Ctrl+C để tạm dừng, hoặc gõ `:q` trong ô văn bản thông thường. Chạy lại cùng script, chọn **2** để tiếp tục. Mục **12** cho phép sửa một bước đã lưu và làm lại các bước phía sau.

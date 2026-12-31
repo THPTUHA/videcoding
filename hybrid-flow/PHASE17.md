@@ -5,7 +5,7 @@ Dùng Terminal với tài khoản thường trên macOS, Ubuntu hoặc Debian, C
 ## Chạy trên Mac
 
 ```bash
-bash "$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+bash "./dist/hybrid-ai-setup.sh"
 ```
 
 Nếu đã cài HybridAI, chọn **1** để thiết lập. Máy mới hiển thị thẳng các lựa chọn sau khi chuẩn bị Python. Chưa có VPS thì chọn **4** để thử Demo, trả lời **n** ở câu hỏi Docker để dùng Git và dữ liệu mẫu.

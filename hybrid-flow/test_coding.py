@@ -130,6 +130,14 @@ class CodingTest(unittest.TestCase):
         self.assertEqual(git(self.root,"worktree","list","--porcelain").count(b"worktree "),1)
         self.assertFalse(coding.JOBS.exists())
 
+    def test_engine_respects_docker_host(self):
+        import os
+        with patch.dict(os.environ, DOCKER_HOST="unix:///tmp/colima.sock", DOCKER_CONTEXT=""):
+            self.assertEqual(coding.engine(), ["docker", "--host", "unix:///tmp/colima.sock"])
+        with patch.dict(os.environ, DOCKER_HOST="tcp://remote:2376", DOCKER_CONTEXT=""), \
+                self.assertRaises(ValueError):
+            coding.engine()
+
     def test_docker_timeout(self):
         with patch("coding.docker",return_value=["docker"]), patch("coding.subprocess.run",
                 side_effect=[subprocess.TimeoutExpired("docker",90),None]) as run:
@@ -190,6 +198,13 @@ class CodingTest(unittest.TestCase):
             self.assertIn("đã thay đổi", send("/approve_"+self.session_obj.pending.key))
             ai.assert_not_called()
             self.assertFalse(service.BUDGET.exists())
+
+    def test_edit_accepts_fenced_json_only(self):
+        fenced = "```json\n" + self.response + "\n```"
+        updated = coding.edit(self.files, fenced)
+        self.assertEqual(updated[self.name], "def f(): return 3\n")
+        with self.assertRaises(ValueError):
+            coding.edit(self.files, "Sure!\n" + fenced)
 
 
 if __name__ == "__main__":

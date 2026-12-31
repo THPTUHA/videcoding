@@ -7,6 +7,7 @@ import http.client
 import json
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -65,7 +66,7 @@ def channel(host, port=PORT, ssh=None, network=None):
         cmd=["/usr/bin/ssh",*ssh_flags(ssh or {}),*vpn.route_flags(network),"-NT","-oForwardAgent=no","-oBatchMode=yes","-oStrictHostKeyChecking=yes",
              "-oExitOnForwardFailure=yes","-oServerAliveInterval=15","-oServerAliveCountMax=3",
              "-oConnectTimeout=10","-oControlMaster=no","-oControlPath=none",
-             "-L",str(path)+":127.0.0.1:"+str(PORT),host]
+             "-L",str(path)+":127.0.0.1:"+str(port),host]
         proc=subprocess.Popen(cmd,stdin=subprocess.DEVNULL)
         try:
             for _ in range(150):
@@ -357,32 +358,40 @@ def serve_jobs(client,cfg,base,verify):
 
 
 def run():
-    with (deploy.BASE/"node.lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        delay=2
-        while True:
-            try:
+    deploy.trim_log(deploy.BASE/"node.log")
+    previous=signal.getsignal(signal.SIGTERM)
+    def handle_term(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM,handle_term)
+    try:
+        with (deploy.BASE/"node.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            delay=2
+            while True:
                 started=time.monotonic()
-                cfg=load()
-                token=(service.keychain_read(cfg["key"]) if sys.platform=="darwin"
-                       else (deploy.BASE/cfg["key"]).read_text())
-                with channel(cfg["host"],ssh=cfg.get("ssh"),network=cfg.get("vpn")) as transport:
-                    client=Client(transport,cfg["name"],token)
-                    stop=threading.Event()
-                    thread=threading.Thread(target=operations.heartbeat,args=(client,stop),daemon=True)
-                    thread.start()
-                    try:
-                        reconcile(client,cfg,deploy.BASE,load)
-                        serve_jobs(client,cfg,deploy.BASE,load)
-                    finally:
-                        stop.set()
-                        thread.join(2)
-            except Exception as exc:
-                print("Cloud mất kết nối",type(exc).__name__,flush=True)
-                if time.monotonic()-started>120:
-                    delay=2
-                time.sleep(delay)
-                delay=min(60,delay*2)
+                try:
+                    cfg=load()
+                    token=(service.keychain_read(cfg["key"]) if sys.platform=="darwin"
+                           else (deploy.BASE/cfg["key"]).read_text())
+                    with channel(cfg["host"],ssh=cfg.get("ssh"),network=cfg.get("vpn")) as transport:
+                        client=Client(transport,cfg["name"],token)
+                        stop=threading.Event()
+                        thread=threading.Thread(target=operations.heartbeat,args=(client,stop),daemon=True)
+                        thread.start()
+                        try:
+                            reconcile(client,cfg,deploy.BASE,load)
+                            serve_jobs(client,cfg,deploy.BASE,load)
+                        finally:
+                            stop.set()
+                            thread.join(2)
+                except Exception as exc:
+                    print("Cloud mất kết nối",type(exc).__name__,flush=True)
+                    if time.monotonic()-started>120:
+                        delay=2
+                    time.sleep(delay)
+                    delay=min(60,delay*2)
+    finally:
+        signal.signal(signal.SIGTERM,previous)
 
 
 def configure(args):
@@ -467,4 +476,9 @@ def rotate():
                     raise ValueError("Không xác nhận được khóa mới.")
             deploy.save_json(CONFIG,dict(cfg,key=key))
             marker.unlink()
+            if old!=key:
+                if sys.platform=="darwin":
+                    service.keychain_delete(old)
+                else:
+                    (deploy.BASE/old).unlink(missing_ok=True)
         print("Đã đổi khóa worker. Khóa mới có hiệu lực 90 ngày.")

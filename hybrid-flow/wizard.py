@@ -391,7 +391,7 @@ def authenticate(s):
                 existing=None
             if not existing or yes("Thay khóa "+name+" đang lưu?"):
                 value=service.secret("API key "+name+" (ẩn) · ")
-                if not re.fullmatch(r"[A-Za-z0-9:_.=-]+",value):
+                if not re.fullmatch(r"[A-Za-z0-9:_=.\-+/]+",value):
                     raise ValueError("Khóa không hợp lệ.")
                 if MAC:
                     service.keychain_write(key,value)
@@ -1089,6 +1089,8 @@ def manage():
         if cmd=="9":
             restore()
         if cmd=="10":
+            if not deploy.PREVIOUS.exists():
+                raise ValueError("Chưa có phiên bản trước.")
             print("Phiên bản đích",deploy.PREVIOUS.resolve().name)
             confirm("ROLLBACK")
             cli("rollback")

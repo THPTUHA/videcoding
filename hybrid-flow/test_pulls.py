@@ -176,9 +176,15 @@ class PublishTests(unittest.TestCase):
                 patch("flow.save_report",return_value=self.job/"test.log"):
             service.publication(settings,args)
         ai.assert_called_once_with("codex","stub","",pulls.REVIEW,{"change.patch":self.patch.decode()},None)
-        for bad in (b"password='exampleExample'",b"a"*48001):
+        for bad in (b"password='exampleExample'",b"AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz",b"a"*48001):
             with self.assertRaises(ValueError):
                 pulls.review_input(replace(self.plan,digest=pulls.hashlib.sha256(bad).hexdigest()),bad)
+        sandbox = self.home/"askpass-check"
+        sandbox.mkdir()
+        with patch.object(pulls.sys,"platform","darwin"):
+            pulls.Remote(self.plan,sandbox)
+        askpass = (sandbox/"askpass").read_text()
+        self.assertIn("-a hybrid-ai -s hybrid-ai.github -w", askpass)
 
 
 class GateTest(unittest.TestCase):

@@ -86,7 +86,11 @@ class ProjectTest(unittest.TestCase):
 
     def test_sensitive_content_and_binary(self):
         repo = Project(self.entry)
-        for secret in ('api_key = "example-value"', "-----BEGIN PRIVATE KEY-----", "hello\0world"):
+        for secret in ('api_key = "example-value"', "-----BEGIN PRIVATE KEY-----", "hello\0world",
+                       "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz", "sk-ant-api03-abcdefghijklmno12345",
+                       "github_pat_11ABCDEFGH_0123456789abcdef", "sk_live_51AbCdEfGhIjKlMnOpQrSt",
+                       "npm_1234567890abcdefghijklmno",
+                       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6y"):
             self.put("a.py",secret)
             with self.subTest(value=secret), self.assertRaises(ValueError):
                 repo.pick("all")

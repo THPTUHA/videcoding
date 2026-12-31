@@ -72,10 +72,10 @@ def propose(worker,job):
         worker.progress("Phân tích phụ thuộc")
         prompt=PROMPT+json.dumps(dict(request=studio.context(getattr(worker,"studio",{}),ai,job["task"]),providers=list(scope["models"]),
                                       files=scope["paths"]),ensure_ascii=False)
-        raw=metering.invoke(worker,job.get("id","plan"),ai,"plan",providers.complete,ai,worker.ready[ai],worker.config.models[ai],prompt)
+        raw=metering.invoke(worker,job.get("id","plan"),ai,"plan",providers.complete,ai,worker.ready[ai],worker.config.models[ai],prompt,kw={"json_mode":True})
         if not isinstance(raw,str) or len(raw)>6000:
             raise ValueError("Kế hoạch quá dài.")
-        items=json.loads(raw)["tasks"]
+        items=providers.parse_json(raw)["tasks"]
     return ("done" if worker.live else "simulated"),"",dict(tasks=plan(items,scope))
 
 

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import signal
 import threading
 import time
 
@@ -35,18 +36,90 @@ CREATE TABLE IF NOT EXISTS jobs (
   created timestamptz NOT NULL DEFAULT now(), deadline timestamptz NOT NULL DEFAULT now()+interval '5 minutes',
   message bigint, ticket text, artifact text, notified boolean NOT NULL DEFAULT false);
 CREATE INDEX IF NOT EXISTS dispatch ON jobs(node,state,created);
+CREATE INDEX IF NOT EXISTS jobs_owner_recent ON jobs(bot,owner_id,created DESC);
+CREATE INDEX IF NOT EXISTS jobs_owner_notify ON jobs(bot,owner_id,created) WHERE NOT notified;
+CREATE INDEX IF NOT EXISTS jobs_state_deadline ON jobs(state,deadline);
 CREATE TABLE IF NOT EXISTS offsets (bot bigint PRIMARY KEY, pos bigint NOT NULL);
 """
 FINAL = ("done","failed","simulated","uncertain","stale","expired","cancelled")
-SCHEMA+=guard.SCHEMA+sessionhub.SCHEMA
+SCHEMA+=(guard.SCHEMA+sessionhub.SCHEMA
+         +"CREATE INDEX IF NOT EXISTS jobs_state_updated ON jobs(state,updated);\n"
+         +"CREATE INDEX IF NOT EXISTS audit_at ON audit(at);\n")
 HELP=orchestrate.HELP
+STOP=threading.Event()
+_POOL_LOCK=threading.Lock()
+_POOL=None
+
+
+class _PooledConn:
+    """Wrap a pooled psycopg connection so both `with connect()` and `db = connect()` work."""
+    def __init__(self,pool):
+        self._pool=pool
+        self._conn=pool.getconn()
+        self._returned=False
+
+    def __getattr__(self,name):
+        return getattr(self._conn,name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self,exc_type,exc,tb):
+        try:
+            if not self._conn.closed:
+                if exc_type is None:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
+        finally:
+            self.close()
+
+    def close(self):
+        if not self._returned:
+            self._returned=True
+            self._pool.putconn(self._conn)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def _get_pool():
+    global _POOL
+    if _POOL is not None:
+        return _POOL
+    with _POOL_LOCK:
+        if _POOL is None:
+            from psycopg.conninfo import make_conninfo  # type: ignore[import-not-found]
+            from psycopg.rows import dict_row  # type: ignore[import-not-found]
+            from psycopg_pool import ConnectionPool  # type: ignore[import-not-found]
+            conninfo=make_conninfo(host="db",dbname="hybrid",user="scheduler",
+                                   password=(PRIVATE/"db").read_text().strip(),
+                                   connect_timeout=5,options="-c statement_timeout=10000 -c lock_timeout=5000")
+            _POOL=ConnectionPool(conninfo,min_size=1,max_size=16,open=True,
+                                 kwargs={"row_factory":dict_row})
+        return _POOL
+
+
+def close_pool():
+    global _POOL
+    with _POOL_LOCK:
+        if _POOL is not None:
+            _POOL.close()
+            _POOL=None
 
 
 def connect():
-    import psycopg
-    from psycopg.rows import dict_row
-    return psycopg.connect(host="db", dbname="hybrid", user="scheduler",
-        password=(PRIVATE/"db").read_text().strip(), row_factory=dict_row, connect_timeout=5)
+    try:
+        return _PooledConn(_get_pool())
+    except ImportError:
+        import psycopg  # type: ignore[import-not-found]
+        from psycopg.rows import dict_row  # type: ignore[import-not-found]
+        return psycopg.connect(host="db", dbname="hybrid", user="scheduler",
+            password=(PRIVATE/"db").read_text().strip(), row_factory=dict_row, connect_timeout=5,
+            options="-c statement_timeout=10000 -c lock_timeout=5000")
 
 
 def digest(token):
@@ -109,7 +182,7 @@ WRITES={"code","branch","publish","batch","sync"}
 
 
 def repo_match(a,b):
-    if a["project"]==b["project"]:
+    if a.get("node")==b.get("node") and a["project"]==b["project"]:
         return True
     for field in ("repository","base"):
         if a["scope"].get(field) and a["scope"][field]==b["scope"].get(field):
@@ -341,14 +414,14 @@ def deliver(api,calls):
 def poll():
     import service
     session=None
-    while True:
+    while not STOP.is_set():
         try:
             with connect() as db:
                 expire(db)
             path=PRIVATE/"bot.json"
             if not path.is_file():
                 session=None
-                time.sleep(5)
+                STOP.wait(5)
                 continue
             cfg=json.loads(path.read_text())
             if session!=cfg:
@@ -400,7 +473,7 @@ def poll():
         except Exception as exc:
             operations.FAILURES.add("API Telegram")
             print("Scheduler",type(exc).__name__,flush=True)
-            time.sleep(5)
+            STOP.wait(5)
 
 
 def dashboard(db):
@@ -421,6 +494,71 @@ def dashboard(db):
     <h1>HybridAI · Điều phối</h1><small>Tự cập nhật mỗi 15 giây · Duyệt tác vụ trong Telegram</small><h2>Worker</h2>"""
     +table(["Máy","Kết nối","Dự án","Liên lạc gần nhất"],workers)+"<h2>50 tác vụ gần nhất</h2>"
     +table(["Mã","Máy","Dự án","Loại","AI","Trạng thái","Diff"],[r.values() for r in jobs])+"</html>").encode()
+
+
+AUTH_LOCK=threading.Lock()
+AUTH_FAILS={}
+WORKER_AUTH_FAILS={}
+
+
+def _rate_limited(bucket,client_ip,limit):
+    now=time.monotonic()
+    with AUTH_LOCK:
+        hits=[t for t in bucket.get(client_ip,()) if now-t<60]
+        if hits:
+            bucket[client_ip]=hits
+        else:
+            bucket.pop(client_ip,None)
+        return len(hits)>=limit
+
+
+def _rate_failed(bucket,client_ip,cap):
+    now=time.monotonic()
+    with AUTH_LOCK:
+        hits=[t for t in bucket.get(client_ip,()) if now-t<60]+[now]
+        bucket[client_ip]=hits[-cap:]
+        if len(bucket)>256:
+            del bucket[next(iter(bucket))]
+
+
+def auth_limited(client_ip):
+    return _rate_limited(AUTH_FAILS,client_ip,10)
+
+
+def auth_failed(client_ip):
+    _rate_failed(AUTH_FAILS,client_ip,12)
+
+
+def worker_auth_limited(client_ip):
+    return _rate_limited(WORKER_AUTH_FAILS,client_ip,20)
+
+
+def worker_auth_failed(client_ip):
+    _rate_failed(WORKER_AUTH_FAILS,client_ip,24)
+
+
+class BoundedHTTPServer(ThreadingHTTPServer):
+    daemon_threads=True
+
+    def __init__(self,address,handler,limit=32):
+        self._slots=threading.BoundedSemaphore(limit)
+        super().__init__(address,handler)
+
+    def process_request(self,request,client_address):
+        if not self._slots.acquire(timeout=5):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request,client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self,request,client_address):
+        try:
+            super().process_request_thread(request,client_address)
+        finally:
+            self._slots.release()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -444,32 +582,53 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path=="/health":
-            with connect() as db:
-                db.execute("SELECT 1 FROM nodes LIMIT 1")
-            return self.respond(200,b'{"ok":true}')
-        auth=base64.b64encode(b"admin:"+(PRIVATE/"dashboard").read_bytes()).decode()
+            try:
+                with connect() as db:
+                    db.execute("SELECT 1 FROM nodes LIMIT 1")
+                return self.respond(200,b'{"ok":true}')
+            except Exception:
+                return self.respond(503,b'{"ok":false}')
+        client_ip=self.client_address[0]
+        if auth_limited(client_ip):
+            return self.respond(429,b'{"error":"too many attempts"}')
+        auth=base64.b64encode(b"admin:"+(PRIVATE/"dashboard").read_bytes().strip()).decode()
         if not hmac.compare_digest(self.headers.get("Authorization",""),"Basic "+auth):
+            auth_failed(client_ip)
             return self.respond(401)
-        with connect() as db:
-            page=dashboard(db)
+        try:
+            with connect() as db:
+                page=dashboard(db)
+        except Exception as exc:
+            print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"Dashboard error",type(exc).__name__,flush=True)
+            return self.respond(503,b'{"error":"unavailable"}')
         self.respond(200,page,"text/html; charset=utf-8")
 
     def do_POST(self):
+        client_ip=self.client_address[0]
+        if worker_auth_limited(client_ip):
+            return self.respond(429,b'{"error":"too many attempts"}')
         auth=self.headers.get("Authorization","")
         if self.path!="/worker" or not auth.startswith("Bearer "):
+            worker_auth_failed(client_ip)
             return self.respond(401)
         try:
             self.connection.settimeout(10)
-            size=int(self.headers["Content-Length"])
+            size=int(self.headers.get("Content-Length") or "0")
             if not 1<=size<=65536:
                 return self.respond(413)
             data=json.loads(self.rfile.read(size))
+            if not isinstance(data,dict):
+                return self.respond(400)
             with connect() as db:
                 result=rpc(db,auth[7:],data)
         except PermissionError:
+            worker_auth_failed(client_ip)
             return self.respond(403)
-        except Exception:
+        except (ValueError,KeyError,TypeError,json.JSONDecodeError):
             return self.respond(400)
+        except Exception as exc:
+            print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"Worker RPC error",type(exc).__name__,flush=True)
+            return self.respond(503,b'{"error":"unavailable"}')
         self.respond(200,json.dumps(result).encode())
 
 
@@ -477,6 +636,17 @@ if __name__=="__main__":
     with connect() as db:
         db.execute(SCHEMA)
     for fn in (operations.monitor,operations.issues_loop):
-        threading.Thread(target=fn,args=(connect,PRIVATE),daemon=True).start()
+        threading.Thread(target=fn,args=(connect,PRIVATE,STOP),daemon=True).start()
     threading.Thread(target=poll,daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0",8080),Handler).serve_forever()
+    httpd=BoundedHTTPServer(("0.0.0.0",8080),Handler)
+    def shutdown(*_):
+        STOP.set()
+        threading.Thread(target=httpd.shutdown,daemon=True).start()
+    signal.signal(signal.SIGTERM,shutdown)
+    signal.signal(signal.SIGINT,shutdown)
+    try:
+        httpd.serve_forever()
+    finally:
+        STOP.set()
+        httpd.server_close()
+        close_pool()

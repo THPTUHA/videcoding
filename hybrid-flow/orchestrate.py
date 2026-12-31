@@ -419,7 +419,7 @@ def execute(worker,item,job,begin):
         prompt=issues.PROMPT+json.dumps(dict(title=studio.context(getattr(worker,"studio",{}),mode,job["task"]),body=body,files=job["scope"]["paths"]),
                                          ensure_ascii=False)
         worker.progress("Lập kế hoạch")
-        raw=metering.invoke(worker,job.get("id","plan"),mode,"plan",providers.complete,mode,worker.ready[mode],worker.config.models[mode],prompt)
+        raw=metering.invoke(worker,job.get("id","plan"),mode,"plan",providers.complete,mode,worker.ready[mode],worker.config.models[mode],prompt,kw={"json_mode":True})
         result=" · ".join(issues.task_text(raw).splitlines())
         if not guard.valid_task(result):
             raise ValueError("Kế hoạch không an toàn.")
