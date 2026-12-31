@@ -1,0 +1,25 @@
+# Chỉ bật những bên được phép nhận bản chụp khi bạn duyệt.
+providers:
+  codex:
+    enabled: true
+  claude:
+    enabled: true
+    model: sonnet
+  deepseek:
+    enabled: true
+    model: deepseek-flash
+  gemini:
+    enabled: false
+    model: gemini-3.5-flash
+  ollama:
+    enabled: false
+    model: qwen2.5-coder:7b
+
+routing:
+  default: codex
+  economy: deepseek
+  auto:
+    claude: [architecture, kiến trúc, design]
+    deepseek: [performance, hiệu năng, tối ưu]
+  fallback: [codex, claude]
+  pipeline: [codex, claude]
