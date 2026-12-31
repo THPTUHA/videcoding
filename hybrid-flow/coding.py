@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import metering
+import os
 import runtimes
 from pathlib import Path
 import re
@@ -22,6 +23,11 @@ AUTHOR = ("-c", "user.name=HybridAI", "-c", "user.email=hybridai@localhost",
 
 
 def engine():
+    if not os.environ.get("DOCKER_CONTEXT") and os.environ.get("DOCKER_HOST"):
+        host = os.environ["DOCKER_HOST"].strip()
+        if not host.startswith("unix:///"):
+            raise ValueError("Cần Docker Engine cục bộ dùng Unix socket.")
+        return ["docker", "--host", host]
     try:
         host = subprocess.check_output(
             ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
@@ -93,11 +99,12 @@ def request(name, entry, files):
 
 
 def edit(files, response):
+    import providers
     error = ValueError("AI trả bản sửa sai định dạng, vượt giới hạn hoặc ngoài phạm vi.")
     if not isinstance(response, str) or len(response) > 120000:
         raise error
     try:
-        data = json.loads(response)
+        data = providers.parse_json(response)
     except (ValueError, RecursionError):
         raise error from None
     if not isinstance(data, dict) or set(data) != {"edits"}:
@@ -132,7 +139,7 @@ def archive(root, tree, profile="unittest"):
         meta, raw = row.split(b"\t", 1)
         mode, kind, oid, size = meta.split()
         name = raw.decode(errors="surrogateescape")
-        if kind != b"blob" or not runtimes.include(name,profile) or not allowed(name, False):
+        if kind != b"blob" or not runtimes.include(name,profile) or not (allowed(name, False) or runtimes.safe_dotfile(name, profile)):
             continue
         if mode not in (b"100644", b"100755"):
             raise ValueError("Không hỗ trợ symlink trong bộ test.")

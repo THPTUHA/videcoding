@@ -183,6 +183,8 @@ ready=0
 if hybrid_bootstrap deps; then exit 1; fi
 hybrid_bootstrap deps --apply || exit 2
 hybrid_bootstrap setup || exit 3
+ready=0
+if hybrid_bootstrap; then exit 5; fi
 cpu=unknown
 if hybrid_bootstrap setup; then exit 4; fi
 '''

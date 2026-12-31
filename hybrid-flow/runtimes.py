@@ -43,19 +43,44 @@ def detect(root):
     return result
 
 
+TEST_PREFIX=re.compile(r"^(?:tests?(?:[._-]|$)|conftest(?:[._-]|$)|(?:setup|jest|vite|vitest|next|babel|eslint)\.)")
+TEST_SUFFIX=re.compile(r"[._-](?:tests?|specs?|testcase|config|d)$")
+CAMEL_TEST=re.compile(r"^Test[A-Z0-9]|[a-z0-9](?:Tests?|Spec|TestCase)$")
+
+
 def editable(path,profile):
     p=Path(path)
     stem=p.stem.casefold()
     return (allowed(path,False) and p.suffix in PROFILES[profile]
             and not set(map(str.casefold,p.parts[:-1])) & {"test","tests","androidtest","testfixtures","__tests__","spec","__mocks__","buildsrc","gradle","scripts"}
-            and not stem.startswith(("test","conftest","setup.","jest.","vite.","vitest.","next.","babel.","eslint."))
-            and not stem.endswith(("_test",".test",".spec",".config",".d","test","tests","spec","testcase"))
+            and not TEST_PREFIX.match(stem)
+            and not TEST_SUFFIX.search(stem)
+            and not CAMEL_TEST.search(p.stem)
             and p.name not in ("setup.py","module-info.java"))
+
+
+SAFE_DOTFILES={".eslintrc",".eslintrc.json",".eslintrc.js",".eslintrc.cjs",".eslintrc.yml",".eslintrc.yaml",
+               ".prettierrc",".prettierrc.json",".prettierrc.js",".prettierrc.cjs",
+               ".babelrc",".babelrc.json",".flake8",".nvmrc",".python-version"}
+
+
+def safe_dotfile(name,profile):
+    if profile=="unittest" or not name or not name.isprintable() or len(name)>220:
+        return False
+    p=Path(name)
+    if p.is_absolute() or str(p)!=name or ".." in p.parts:
+        return False
+    from projects import BLOCK_DIRS
+    if any(part.startswith(".") or part.casefold() in BLOCK_DIRS for part in p.parts[:-1]):
+        return False
+    return p.name in SAFE_DOTFILES
 
 
 def include(name,profile):
     if profile=="unittest":
         return name.endswith(".py")
+    if safe_dotfile(name,profile):
+        return True
     return (Path(name).suffix in PROFILES[profile] or Path(name).name in MANIFESTS[profile]
             or Path(name).suffix.lower() in {".json",".html",".svg",".css",".scss",".xml",".yml",".yaml",
                                               ".properties",".sql",".graphql",".proto",".txt",".toml",
@@ -113,10 +138,40 @@ def image_id(cmd,tag):
     return value
 
 
+REQ_LINE=re.compile(r"[A-Za-z0-9][A-Za-z0-9._,\[\]<>=!~ ;\"'()-]{0,200}")
+
+
+def check_requirements(raw,name):
+    for line in raw.decode().splitlines():
+        entry=line.split("#",1)[0].strip()
+        if not entry:
+            continue
+        if ("://" in entry or "@" in entry or entry.startswith("-")
+                or not REQ_LINE.fullmatch(entry)):
+            raise ValueError(f"{name} chứa dòng cài đặt không được phép cho bản build tự động.")
+
+
 def recipe(profile,files):
     if profile=="pytest":
-        req=" ".join("-r "+n for n in ("requirements.txt","requirements-dev.txt") if n in files)
-        return "python -m pip install --no-cache-dir pytest "+req
+        parts=["python -m pip install --no-cache-dir pytest"]
+        for n in ("requirements.txt","requirements-dev.txt"):
+            if n in files:
+                check_requirements(files[n],n)
+                parts.append("-r "+n)
+        cmd=" ".join(parts)
+        if "pyproject.toml" in files:
+            extract=(
+                'python -c \'import pathlib,re,tomllib;'
+                'd=tomllib.loads(pathlib.Path("pyproject.toml").read_text());'
+                'p=d.get("project",{});o=p.get("optional-dependencies",{});'
+                'deps=list(p.get("dependencies",[]))+[x for k in ("test","tests","dev") for x in o.get(k,[])];'
+                'ok=lambda s:isinstance(s,str) and "://" not in s and "@" not in s and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._,\\[\\]<>=!~ ;\\\"()-]{0,200}",s.strip()));'
+                'clean=[s.strip() for s in deps if ok(s)];'
+                'pathlib.Path("/tmp/pyproject-reqs.txt").write_text("\\n".join(clean)+("\\n" if clean else ""))\' && '
+                'if [ -s /tmp/pyproject-reqs.txt ]; then python -m pip install --no-cache-dir -r /tmp/pyproject-reqs.txt; fi'
+            )
+            cmd=cmd+" && "+extract
+        return cmd
     if profile in ("npm","pnpm"):
         pkg=json.loads(files["package.json"])
         scripts=pkg.get("scripts",{})
@@ -183,15 +238,23 @@ def prepare(root,profile,image="",pull=True):
     return dict(profile=profile,manifest=manifest,image=image_id(cmd,tag))
 
 
-JUNIT="""
+JUNIT=r"""
 find . -type f -name '*.xml' | grep -E '/(surefire-reports|test-results)/' > /tmp/reports
+test -s /tmp/reports
+total_cases=0
+total_skipped=0
 while IFS= read -r f; do
-    if grep -Eq '<testcase([ >]|$)' "$f" && ! grep -Eq '<(failure|error)([ >]|$)' "$f"; then
-        cases=$(grep -c '<testcase' "$f")
-        skipped=$(grep -c '<skipped' "$f" || true)
-        if [ "$cases" -gt "$skipped" ]; then echo HYBRID_TESTS_PASSED; exit 0; fi
-    fi
+    stats=$(awk '{
+        cases += gsub(/<testcase([ \t>\/]|$)/, "&")
+        skipped += gsub(/<skipped([ \t>\/]|$)/, "&")
+        if (/<(failure|error)([ \t>\/]|$)/ || /(failures|errors)="[1-9][0-9]*"/) bad = 1
+    } END { printf "%d %d %d\n", bad + 0, cases + 0, skipped + 0 }' "$f")
+    set -- $stats
+    if [ "$1" -ne 0 ]; then exit 1; fi
+    total_cases=$((total_cases + $2))
+    total_skipped=$((total_skipped + $3))
 done < /tmp/reports
+if [ "$total_cases" -gt "$total_skipped" ]; then echo HYBRID_TESTS_PASSED; exit 0; fi
 exit 1
 """
 
@@ -202,7 +265,13 @@ export HOME=/tmp/home CI=true NEXT_TELEMETRY_DISABLED=1
 mkdir -p "$HOME"
 """
     if profile=="pytest":
-        return common+"python -B -m pytest -q\necho HYBRID_TESTS_PASSED"
+        return common+"""python -B -m pytest -q --junitxml=/tmp/pytest-junit.xml
+awk '{
+    cases += gsub(/<testcase([ \t>\/]|$)/, "&")
+    skipped += gsub(/<skipped([ \t>\/]|$)/, "&")
+    if (/<(failure|error)([ \t>\/]|$)/ || /(failures|errors)="[1-9][0-9]*"/) bad = 1
+} END { exit (bad || cases <= skipped) ? 1 : 0 }' /tmp/pytest-junit.xml
+echo HYBRID_TESTS_PASSED"""
     if profile in ("npm","pnpm"):
         return common+"""
 if [ -d /opt/project/node_modules ]; then cp -R /opt/project/node_modules ./; fi

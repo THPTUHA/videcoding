@@ -18,7 +18,7 @@ import metering
 import studio
 import recovery
 import workers
-from projects import git, MAX_BYTES
+from projects import git, git_bin, TRUSTED_PATH, MAX_BYTES
 
 
 def updated(files,changes):
@@ -69,6 +69,7 @@ def run_graph(worker,item,job):
                 lease[2].close()
 
     active={}
+    outer_owner=None
     with ThreadPoolExecutor(max_workers=pool.limit()) as executor:
         while len(outputs)<len(items):
             for i,t in enumerate(items,1):
@@ -76,7 +77,9 @@ def run_graph(worker,item,job):
                     continue
                 # The outer node.step owns one slot and the repo lock for the entire graph.
                 lease=None
-                if active:
+                if outer_owner is None:
+                    outer_owner=i
+                else:
                     sub=item._replace(key=item.key+"-"+str(i),coding=None)
                     lease=pool.claim([sub],"Cloud T"+str(i))
                     if not lease:
@@ -89,6 +92,8 @@ def run_graph(worker,item,job):
             failed=False
             for future in wait(active,return_when=FIRST_COMPLETED).done:
                 i=active.pop(future)
+                if i==outer_owner:
+                    outer_owner=None
                 try:
                     outputs[i]=future.result()
                     states[i-1]="done" if worker.live else "simulated"
@@ -120,9 +125,9 @@ def merge_text(current,old,incoming):
     with tempfile.TemporaryDirectory() as folder:
         for name,text in (("current",current),("base",old),("incoming",incoming)):
             (Path(folder)/name).write_bytes(text.encode())
-        result=subprocess.run(["/usr/bin/git","merge-file","-p","current","base","incoming"],
+        result=subprocess.run([git_bin(),"merge-file","-p","current","base","incoming"],
             cwd=folder,capture_output=True,timeout=10,
-            env=dict(PATH="/usr/bin:/bin",GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM="1"))
+            env=dict(PATH=TRUSTED_PATH,GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM="1"))
         if result.returncode==0:
             return result.stdout.decode()
         if 1<=result.returncode<=127:

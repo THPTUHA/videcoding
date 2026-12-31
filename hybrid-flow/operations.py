@@ -1,5 +1,6 @@
 """Worker telemetry, incident transitions, scheduler checks and database maintenance."""
 from datetime import date
+import http.client
 import json
 import healthguard
 import os
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 
 import guard
 import metering
@@ -137,6 +139,33 @@ def transitions(db,alerts,notify):
         notify(summary(db))
 
 
+def validate_watchdog_url(raw):
+    url=(raw or "").strip()
+    parts=urlsplit(url)
+    if (parts.scheme!="https" or not parts.hostname or parts.username or parts.password
+            or len(url)>512 or not url.isprintable()):
+        raise ValueError("Watchdog cần URL HTTPS hợp lệ, không chứa user/password.")
+    return url
+
+
+def ping_watchdog(private):
+    path=private/"watchdog.url"
+    if not path.is_file() or path.is_symlink():
+        return
+    url=validate_watchdog_url(path.read_text())
+    parts=urlsplit(url)
+    target=(parts.path or "/")+(("?"+parts.query) if parts.query else "")
+    conn=http.client.HTTPSConnection(parts.hostname,parts.port or 443,timeout=5)
+    try:
+        conn.request("GET",target,headers={"User-Agent":"HybridAI-Watchdog"})
+        resp=conn.getresponse()
+        resp.read(1024)
+        if not 200<=resp.status<300:
+            raise RuntimeError(f"Watchdog HTTP {resp.status}")
+    finally:
+        conn.close()
+
+
 def cycle(connect,private,scan):
     import flow
     import orchestrate
@@ -159,27 +188,37 @@ def cycle(connect,private,scan):
             db.execute("""UPDATE jobs SET meta=meta-'review'-'tasks'-'progress'
                        WHERE kind IN ('batch','sync') AND updated<now()-interval '7 days'
                        AND (meta ? 'review' OR meta ? 'tasks')""")
-            transitions(db,conditions(db,host,last),notify)
+            alerts=conditions(db,host,last)
+            transitions(db,alerts,notify)
+        if not FAILURES and time.time()-last<=30*3600:
+            try:
+                ping_watchdog(private)
+            except Exception as exc:
+                print("Watchdog",type(exc).__name__,flush=True)
 
 
-def loop(connect,private,scan):
+def loop(connect,private,scan,stop=None):
     label="API issue" if scan else "Giám sát Hub"
-    while True:
+    while not (stop and stop.is_set()):
         try:
             cycle(connect,private,scan)
             FAILURES.discard(label)
         except Exception as exc:
             FAILURES.add(label)
             print(label,type(exc).__name__,flush=True)
-        time.sleep(120 if scan else 60)
+        wait_sec=120 if scan else 60
+        if stop:
+            stop.wait(wait_sec)
+        else:
+            time.sleep(wait_sec)
 
 
-def monitor(connect,private):
-    loop(connect,private,False)
+def monitor(connect,private,stop=None):
+    loop(connect,private,False,stop)
 
 
-def issues_loop(connect,private):
-    loop(connect,private,True)
+def issues_loop(connect,private,stop=None):
+    loop(connect,private,True,stop)
 
 
 MAINTAIN=r'''#!/bin/sh
@@ -198,6 +237,10 @@ verify() (
 )
 case "$1" in
   start)
+    if [ -r /run/secrets/db ]; then
+      APP_PASSWORD=$(cat /run/secrets/db)
+      export APP_PASSWORD
+    fi
     (sleep 30
      while true; do
        last=$(cat last-ok 2>/dev/null || echo 0)
@@ -208,6 +251,9 @@ case "$1" in
      done) &
     exec docker-entrypoint.sh postgres ;;
   backup)
+    for stale in $(psql -X -U postgres -d hybrid -Atc "SELECT datname FROM pg_database WHERE datname LIKE 'verify_%'" 2>/dev/null || true); do
+      dropdb -U postgres --if-exists "$stale" 2>/dev/null || true
+    done
     name="hybrid-$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
     trap 'rm -f "$name.part"' EXIT
     pg_dump -Fc -U scheduler --no-owner --no-acl -f "$name.part" hybrid
@@ -218,7 +264,7 @@ case "$1" in
     mv ".stamp-$$" last-ok
     find . -name 'hybrid-*.dump' -type f -mtime +7 -delete
     echo "$name" ;;
-  list) ls -1t hybrid-*.dump ;;
+  list) ls -1t hybrid-*.dump 2>/dev/null || true ;;
   verify) verify "$2" ;;
   restore)
     verify "$2"

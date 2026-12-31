@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -68,6 +69,8 @@ class Dashboard:
         self.pending = None
         self.reviewed = None
         self.results = {}
+        self.alerts = []
+        self.alert_seq = 0
 
     def history(self, settings):
         rows = recent(self.queue.ledger, "Mac")
@@ -90,7 +93,12 @@ class Dashboard:
         used = usage.get("calls",0) if usage.get("date") == date.today().isoformat() else 0
         messages, _ = self.queue.drain()
         for message in messages:
-            self.results[message[5:17]] = message.partition("\n")[2]
+            if message.startswith("/job_") and len(message) >= 17:
+                self.results[message[5:17]] = message.partition("\n")[2]
+            elif message.strip():
+                self.alerts.append(message.strip())
+                self.alerts = self.alerts[-10:]
+                self.alert_seq += 1
         while len(self.results) > 50:
             del self.results[next(iter(self.results))]
         rows = self.history(settings)
@@ -100,7 +108,7 @@ class Dashboard:
         for job in jobs:
             del job["digest"]
         return dict(projects=projects, jobs=sorted(jobs,key=lambda j:-j["updated"]),
-                    tasks=rows, used=used, daily=service.daily_limit(), live=worker.live, workers=self.queue.pool.snapshot(),
+                    tasks=rows, alerts=list(self.alerts), alert_seq=self.alert_seq, used=used, daily=service.daily_limit(), live=worker.live, workers=self.queue.pool.snapshot(),
                     bot=("Đang chạy" if deploy.active() else "Đã dừng") if settings.get("owner") else "Chưa ghép",
                     models={k:providers.NAMES[k] for k in worker.ready})
 
@@ -220,7 +228,7 @@ class Dashboard:
             if entry["root"] != data["root"]:
                 raise ValueError("Đường dẫn đã thay đổi. Hãy tải lại.")
             if action == "enable":
-                coding.docker()
+                coding.docker(runtime=entry.get("studio",{}).get("runtime"))
                 coding.head(Project(entry).root)
             deploy.configure("project" if action=="remove" else "code",[action,name])
         self.pending = None
@@ -288,7 +296,35 @@ class Dashboard:
             raise ValueError("Lệnh không hợp lệ.")
 
 
+class BoundedDashboardServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler, limit=16):
+        self._slots = threading.BoundedSemaphore(limit)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(timeout=5):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
     def log_message(self, *args):
         pass
 
@@ -338,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def server(app):
-    httpd = ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    httpd = BoundedDashboardServer(("127.0.0.1",0),Handler)
     httpd.host = "127.0.0.1:" + str(httpd.server_port)
     httpd.token = secrets.token_urlsafe(32)
     httpd.app = app
@@ -363,12 +399,19 @@ def main():
         git(folder,"config","remote.origin.url","https://github.com/example/sample.git")
         ledger = tasks.Ledger(deploy.BASE/"tasks-web.sqlite3")
         with tasks.TaskQueue(ledger,worker) as queue, server(Dashboard(queue,sample,folder/"jobs")) as httpd:
+            previous = signal.getsignal(signal.SIGTERM)
+            def handle_term(*_):
+                threading.Thread(target=httpd.shutdown,daemon=True).start()
+            signal.signal(signal.SIGTERM,handle_term)
             url = "http://" + httpd.host + "/#" + httpd.token
             print("Dashboard ·", "AI THẬT" if args.live else "MÔ PHỎNG", "· Ctrl+C để dừng",flush=True)
             print("Liên kết riêng cho phiên này, không chia sẻ:",url,flush=True)
             if not args.no_open:
                 webbrowser.open(url)
-            httpd.serve_forever()
+            try:
+                httpd.serve_forever()
+            finally:
+                signal.signal(signal.SIGTERM,previous)
 
 
 if __name__=="__main__":

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +56,19 @@ def atomic(path, data):
 
 def save_json(path, data):
     atomic(path, (json.dumps(data, indent=2, ensure_ascii=False)+"\n").encode())
+
+
+def trim_log(path, limit=5*1024*1024, keep=1024*1024):
+    """Bound local daemon logs at startup without touching symlinks."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size <= limit:
+            return
+        with path.open("rb") as src:
+            src.seek(-keep, os.SEEK_END)
+            tail = src.read()
+        atomic(path, tail)
+    except OSError:
+        pass
 
 
 def load_settings():
@@ -109,7 +123,11 @@ def environment():
         if exe and os.path.isabs(exe):
             paths.append(str(Path(exe).parent))
     paths += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-    return {"PATH": ":".join(dict.fromkeys(paths)), "LANG": "en_US.UTF-8"}
+    env = {"PATH": ":".join(dict.fromkeys(paths)), "LANG": "en_US.UTF-8"}
+    blocked = os.environ.get("HYBRIDAI_BLOCKED_BOTS", "").strip()
+    if blocked and re.fullmatch(r"[A-Za-z0-9_@., -]{1,200}", blocked):
+        env["HYBRIDAI_BLOCKED_BOTS"] = blocked
+    return env
 
 
 def plist():

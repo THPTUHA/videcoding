@@ -171,7 +171,7 @@ def finish(entry,error):
         deploy.save_json(path,data)
 
 
-def invoke(worker,key,ai,kind,fn,*args,unit="",project="",keep=0):
+def invoke(worker,key,ai,kind,fn,*args,unit="",project="",keep=0,kw=None):
     """One approved invocation. A saved response is never charged twice."""
     from recovery import Journal
     journal=getattr(worker,"journal",None)
@@ -194,7 +194,7 @@ def invoke(worker,key,ai,kind,fn,*args,unit="",project="",keep=0):
         except BudgetError as exc:
             worker.alerts.append(str(exc))
             raise
-        result=fn(*args)
+        result=fn(*args,**(kw or {}))
         if isinstance(journal,Journal):
             journal.complete(unit,result)
         return result

@@ -7,10 +7,10 @@ providers:
     model: sonnet
   deepseek:
     enabled: true
-    model: deepseek-flash
+    model: deepseek-chat
   gemini:
     enabled: false
-    model: gemini-3.5-flash
+    model: gemini-2.5-flash
   ollama:
     enabled: false
     model: qwen2.5-coder:7b

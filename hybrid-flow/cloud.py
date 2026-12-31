@@ -1,5 +1,7 @@
 """Phase 9 packaging and service lifecycle. Server setup needs only Python and Docker Compose."""
 import argparse
+import fcntl
+import hashlib
 import json
 import healthguard
 import os
@@ -21,7 +23,7 @@ SOURCE=Path(__file__).resolve().parent
 NODE="local.hybridai.node"
 PLIST=Path.home()/"Library/LaunchAgents"/(NODE+".plist")
 DOCKERFILE="""FROM python:3.12-alpine
-RUN pip install --no-cache-dir --disable-pip-version-check 'psycopg[binary]==3.2.10' 'PyYAML==6.0.3'
+RUN pip install --no-cache-dir --disable-pip-version-check 'psycopg[binary,pool]==3.2.10' 'PyYAML==6.0.3'
 WORKDIR /app
 COPY *.py providers.yaml ./
 CMD ["python","-Bu","hub.py"]
@@ -31,12 +33,21 @@ COMPOSE="""services:
     image: postgres:16-alpine
     entrypoint: ["/bin/sh","/maintain.sh","start"]
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       POSTGRES_DB: hybrid
-      POSTGRES_PASSWORD: ADMIN_PASSWORD
-      APP_PASSWORD: APP_SECRET
+      POSTGRES_PASSWORD_FILE: /run/secrets/admin
     volumes:
       - ./maintain.sh:/maintain.sh:ro
+      - ./admin:/run/secrets/admin:ro
+      - ./private/db:/run/secrets/db:ro
       - archives:/archive
       - database:/var/lib/postgresql/data
       - ./init.sh:/docker-entrypoint-initdb.d/init.sh:ro
@@ -51,6 +62,14 @@ COMPOSE="""services:
     user: "NODE_USER"
     restart: unless-stopped
     read_only: true
+    mem_limit: 256m
+    cpus: "1.0"
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on:
@@ -113,9 +132,12 @@ def install(root,demo=False):
         os.chown(private,uid,uid)
         for path in private.iterdir():
             os.chown(path,uid,uid)
-    yaml=(COMPOSE.replace("ADMIN_PASSWORD",(root/"admin").read_text())
-          .replace("APP_SECRET",(private/"db").read_text()).replace("NODE_USER",f"{uid}:{uid}")
+    yaml=(COMPOSE.replace("NODE_USER",f"{uid}:{uid}")
           .replace("HUB_PORT","" if demo else "18763"))
+    blocked=os.environ.get("HYBRIDAI_BLOCKED_BOTS","").strip()
+    if blocked and re.fullmatch(r"[A-Za-z0-9_@., -]{1,200}",blocked):
+        yaml=yaml.replace("    read_only: true\n",
+                          f'    read_only: true\n    environment:\n      HYBRIDAI_BLOCKED_BOTS: "{blocked}"\n',1)
     deploy.atomic(root/"compose.yaml",yaml.encode())
     snapshot(root)
     compose(root,"up","--build","--detach","--wait","--wait-timeout","120")
@@ -163,7 +185,7 @@ def snapshot(root):
     target=base/str(time.time_ns())
     target.mkdir(mode=0o700)
     for name in ("compose.yaml","admin","private/db","private/dashboard","private/bot.json",
-                 "private/watch.json","private/hybrid-ai.github","private/hybrid-ai.gitlab"):
+                 "private/watch.json","private/watchdog.url","private/hybrid-ai.github","private/hybrid-ai.gitlab"):
         src=root/name
         if src.is_file() and not src.is_symlink():
             deploy.atomic(target/src.name,src.read_bytes())
@@ -183,6 +205,48 @@ def maintenance(root,op,*args):
 def backup(root):
     snapshot(root)
     return maintenance(root,"backup")
+
+
+def export_backup(root,dest):
+    target_dir=Path(dest).expanduser().resolve()
+    if target_dir.is_symlink() or (target_dir.exists() and not target_dir.is_dir()):
+        raise ValueError("Thư mục xuất sao lưu không hợp lệ.")
+    target_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
+    name=backup(root)
+    if not re.fullmatch(r"hybrid-[0-9]{8}T[0-9]{6}Z-[0-9]+\.dump",name):
+        raise ValueError("Sai tên bản sao lưu.")
+    cid=compose(root,"ps","-q","db",stdout=subprocess.PIPE,text=True).stdout.strip()
+    if not cid:
+        raise ValueError("Database chưa chạy.")
+    out=target_dir/name
+    if out.exists() or out.is_symlink():
+        raise ValueError("File đích đã tồn tại.")
+    with tempfile.NamedTemporaryFile(dir=target_dir,delete=False) as tmp:
+        tmp_path=Path(tmp.name)
+    try:
+        subprocess.run(["docker","cp",f"{cid}:/archive/{name}",str(tmp_path)],check=True,timeout=120)
+        tmp_path.chmod(0o600)
+        os.replace(tmp_path,out)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    print("Đã xuất bản sao lưu đã kiểm chứng tại",out)
+    return out
+
+
+def set_watchdog(root,url):
+    path=root/"private/watchdog.url"
+    if url=="off":
+        path.unlink(missing_ok=True)
+        snapshot(root)
+        print("Đã tắt watchdog ngoài.")
+        return
+    clean=operations.validate_watchdog_url(url)
+    deploy.atomic(path,(clean+"\n").encode())
+    if not os.getuid():
+        os.chown(path,65534,65534)
+    snapshot(root)
+    print("Đã bật watchdog HTTPS ngoài. Hub sẽ ping khi khỏe mạnh.")
 
 
 def recover(root,name):
@@ -265,8 +329,14 @@ def server(args):
         return compose(HOME,"exec","-T","hub","python","-Bc",code)
     if args.op=="backup":
         return print("Đã kiểm chứng",backup(HOME))
+    if args.op=="export-backup":
+        return export_backup(HOME,args.dest)
+    if args.op=="watchdog":
+        return set_watchdog(HOME,args.url)
     if args.op in ("verify-backup","restore"):
-        names=maintenance(HOME,"list").splitlines()
+        names=[n for n in maintenance(HOME,"list").splitlines() if n]
+        if not names:
+            raise ValueError("Chưa có bản sao lưu.")
         print("\n".join(names))
         name=input("Tên bản sao lưu [mới nhất] · ").strip() or names[0]
         if name not in names:
@@ -340,54 +410,92 @@ def node_service(op):
             deploy.ctl("bootstrap",domain,PLIST)
     else:
         unit=Path.home()/".config/systemd/user/hybridai-node.service"
+        if op=="stop" and not unit.exists():
+            return
         if op=="start":
             unit.parent.mkdir(parents=True,exist_ok=True)
-            deploy.atomic(unit,b"""[Unit]
+            path_parts=["%h/.local/bin",*deploy.environment()["PATH"].split(":")]
+            safe_path=":".join(dict.fromkeys(p for p in path_parts if p and not any(c in p for c in '"\n\r')))
+            deploy.atomic(unit,f"""[Unit]
 Description=HybridAI worker
 After=network-online.target
 StartLimitIntervalSec=600
 StartLimitBurst=4
 [Service]
-Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH={safe_path}"
 ExecStart="%h/.local/share/HybridAI/current/env/bin/python3" -Bu "%h/.local/share/HybridAI/current/cloud.py" run
 Restart=on-failure
 RestartSec=10
 UMask=0077
 [Install]
 WantedBy=default.target
-""")
+""".encode())
             subprocess.run(["systemctl","--user","daemon-reload"],check=True)
         action={"start":["enable","--now"],"stop":["disable","--now"],"node-status":["status"]}[op]
-        subprocess.run(["systemctl","--user",*action,unit.name],check=True)
+        subprocess.run(["systemctl","--user",*action,unit.name],check=op!="stop")
+        if op=="start" and shutil.which("loginctl"):
+            user=os.environ.get("USER") or ""
+            res=subprocess.run(["loginctl","show-user",user,"-p","Linger","--value"] if user else
+                               ["loginctl","show-user","-p","Linger","--value"],
+                               capture_output=True,text=True,timeout=5)
+            if res.returncode==0 and res.stdout.strip().lower()!="yes":
+                print("⚠ Chưa bật systemd linger. Worker có thể dừng khi thoát SSH. Chạy: sudo loginctl enable-linger",
+                      user or "$USER",flush=True)
 
 
 def linux_install():
     if sys.platform!="linux" or os.getuid()==0 or sys.version_info<(3,9):
         raise ValueError("Dùng tài khoản Linux thường, Python 3.9+ có venv.")
+    tests=["test_cloud","test_phases","test_multitask","test_dependencies","test_sessions","test_ops","test_studio"]
+    deploy.BASE.mkdir(mode=0o700,parents=True,exist_ok=True)
     deploy.RELEASES.mkdir(mode=0o700,parents=True,exist_ok=True)
-    dest=deploy.RELEASES/deploy.version()
-    dest.mkdir(exist_ok=True)
-    for name in deploy.FILES:
-        shutil.copyfile(SOURCE/name,dest/name)
-    py=dest/"env/bin/python3"
-    subprocess.run([sys.executable,"-m","venv",dest/"env"],check=True)
-    subprocess.run([py,"-m","pip","install","-r",dest/"requirements.txt"],check=True)
-    subprocess.run([py,"-B","-m","unittest","test_cloud","test_phases","test_multitask","test_dependencies","test_sessions","test_ops","test_studio"],cwd=dest,check=True)
-    if not deploy.PROVIDERS.exists():
-        shutil.copyfile(dest/"providers.yaml",deploy.PROVIDERS)
-    if not deploy.SETTINGS.exists():
-        deploy.save_json(deploy.SETTINGS,deploy.load_settings())
-    deploy.release_link(deploy.CURRENT,dest)
+    with (deploy.BASE/"deploy.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        tag=deploy.version()
+        dest=deploy.RELEASES/tag
+        if dest.is_symlink():
+            raise ValueError("Không chấp nhận symlink thay cho thư mục phiên bản.")
+        if not dest.exists():
+            with tempfile.TemporaryDirectory(dir=deploy.RELEASES) as staging:
+                stage=Path(staging)
+                for name in deploy.FILES:
+                    shutil.copyfile(SOURCE/name,stage/name)
+                requirement=(stage/"requirements.txt").read_bytes()
+                key=hashlib.sha256(requirement+sys.version.encode()).hexdigest()[:12]
+                venv=deploy.BASE/("venv-"+key)
+                py=venv/"bin/python3"
+                if not py.exists():
+                    subprocess.run([sys.executable,"-m","venv",venv],check=True)
+                if subprocess.run([py,"-c","import yaml; assert yaml.__version__=='6.0.3'"],
+                                  capture_output=True).returncode:
+                    subprocess.run([py,"-m","pip","install","--disable-pip-version-check",
+                                    "--only-binary=:all:","-r",stage/"requirements.txt"],check=True)
+                (stage/"env").symlink_to(venv,target_is_directory=True)
+                subprocess.run([py,"-B","-m","unittest",*tests],cwd=stage,check=True)
+                stage.rename(dest)
+        else:
+            if deploy.version(dest)!=dest.name:
+                raise ValueError("Nội dung bản cài đã thay đổi.")
+            subprocess.run([dest/"env/bin/python3","-B","-m","unittest",*tests],cwd=dest,check=True)
+        if not deploy.PROVIDERS.exists():
+            deploy.atomic(deploy.PROVIDERS,(dest/"providers.yaml").read_bytes())
+        if not deploy.SETTINGS.exists():
+            deploy.save_json(deploy.SETTINGS,deploy.load_settings())
+        deploy.release_link(deploy.CURRENT,dest)
 
 
 def main():
     p=argparse.ArgumentParser(prog="hybrid-ai-setup.sh cloud")
     sub=p.add_subparsers(dest="op",required=True)
-    admin=("watch","backup","verify-backup","restore","security","emergency")
+    admin=("watch","backup","verify-backup","restore","security","emergency","export-backup","watchdog")
     for op in admin+("rotate","demo","up","down","status","dashboard","node-install","start","stop","node-status","run"):
         parser=sub.add_parser(op)
         if op=="watch":
             parser.add_argument("--source",nargs=3)
+        elif op=="export-backup":
+            parser.add_argument("dest",help="Thư mục đích lưu bản dump đã kiểm chứng (0600)")
+        elif op=="watchdog":
+            parser.add_argument("url",help="HTTPS URL healthcheck ngoài (ví dụ Healthchecks.io) hoặc off")
     sub.add_parser("bot").add_argument("--owner",required=True,type=int)
     for op in ("add","revoke","join"):
         a=sub.add_parser(op)

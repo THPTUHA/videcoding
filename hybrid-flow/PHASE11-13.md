@@ -5,7 +5,7 @@
 Mở Terminal và chạy bộ cài đã đóng gói.
 
 ~~~zsh
-"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+"./dist/hybrid-ai-setup.sh"
 ~~~
 
 - **Chưa có VPS** → Chọn **1 → 4** để chạy Demo. Nếu là lần cài đầu tiên, chọn **4** ở màn hình kiến trúc. Có thể chạy thẳng bằng lệnh bên dưới khi Docker đang hoạt động.
@@ -13,7 +13,7 @@ Mở Terminal và chạy bộ cài đã đóng gói.
 - **Đã có Hub cũ** → Cập nhật Hub qua **5 → 2**, sau đó chạy lại phần thiết lập worker để cấp quyền mới. Cấu hình cũ giữ phạm vi review và tạo bản sửa đã có.
 
 ~~~zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" cloud demo
 ~~~
 
@@ -59,4 +59,4 @@ Trong **Quyền Cloud**, chọn AI được dùng cho từng dự án. Quyền g
 - Docker dùng [chính sách khởi động lại](https://docs.docker.com/engine/containers/start-containers-automatically/) cho Hub và database. Worker thử kết nối lại. Hub chỉ tự cấp lại việc đã nhận nhưng chưa xác nhận bắt đầu. Việc đã bắt đầu mà mất kết quả cần kiểm tra thủ công.
 - Database được sao lưu khoảng mỗi 24 giờ bằng [pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html). Mỗi bản được [khôi phục thử](https://www.postgresql.org/docs/16/app-pgrestore.html) vào database tạm trước khi đánh dấu đạt. Hub cảnh báo khi quá 30 giờ chưa có bản đạt. Các tệp cũ được dọn sau khoảng 8 ngày. Kết quả trên Hub được dọn sau 7 ngày, văn bản dùng để thử lại sau tối đa khoảng 24 giờ. Lịch sử trạng thái vẫn nằm trong PostgreSQL.
 - **5 → 7** sao lưu ngay, **5 → 8** kiểm thử khôi phục, **5 → 9** khôi phục database sau khi nhập `RESTORE`. Dừng worker trước khi khôi phục thật. Hub tạo bản dự phòng, giữ đăng ký và khóa worker hiện hành, giữ mốc xử lý Telegram mới nhất, hủy hàng chờ cũ và khóa cấp việc. Xác minh `/audit`, `/health`, `/queue`, sau đó mở lại có chủ đích.
-- Database lưu trong volume Docker riêng trên cùng máy chủ. Hub lưu tối đa 10 bản cấu hình trong `~/.hybridai-hub/snapshots` khi cài, đổi cấu hình hoặc sao lưu thủ công. Thư mục này có thể chứa token dạng rõ, chỉ dành cho tài khoản vận hành. Khôi phục database giữ nguyên cấu hình hiện tại. Menu **8**, **9** quản lý bản cấu hình cục bộ của worker. Git, Keychain và bản sao ngoài VPS cần biện pháp lưu trữ riêng.
+- Database lưu trong volume Docker riêng trên cùng máy chủ. Để sao lưu ngoài VPS, dùng `cloud export-backup /duong/dan/dich` để trích bản dump đã kiểm chứng (quyền `0600`) và đồng bộ sang máy Mac hoặc lưu trữ ngoài. Có thể cấu hình cảnh báo độc lập ngoài Telegram bằng `cloud watchdog https://...` (hoặc `cloud watchdog off`). Hub lưu tối đa 10 bản cấu hình trong `~/.hybridai-hub/snapshots` khi cài, đổi cấu hình hoặc sao lưu thủ công. Thư mục này có thể chứa token dạng rõ, chỉ dành cho tài khoản vận hành. Khôi phục database giữ nguyên cấu hình hiện tại. Menu **8**, **9** quản lý bản cấu hình cục bộ của worker. Git và Keychain cần biện pháp lưu trữ riêng.

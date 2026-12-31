@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode
 
 import coding
 from deploy import BASE, save_json
-from projects import Project, git, MAX_BYTES, SECRET
+from projects import Project, git, git_bin, TRUSTED_PATH, MAX_BYTES, SECRET
 
 TTL = 300
 REVIEW = ("Review Git diff đã qua test. Tìm lỗi logic, hồi quy và test còn thiếu. "
@@ -117,10 +117,11 @@ def prepare(key, registry, jobs=None):
 
 
 def review_input(plan, patch):
+    import guard
     if len(patch)>MAX_BYTES or hashlib.sha256(patch).hexdigest()!=plan.digest:
         raise ValueError("Diff đã thay đổi hoặc vượt 48.000 byte.")
     text = patch.decode("utf-8")
-    if SECRET.search(text):
+    if guard.unsafe(text):
         raise ValueError("Diff có dấu hiệu chứa khóa. Hãy kiểm tra lại.")
     return {"change.patch":text}
 
@@ -199,23 +200,24 @@ class Remote:
         if "\n" in objects or ":" in objects or not Path(objects).is_dir():
             raise ValueError("Đường dẫn Git objects không được hỗ trợ.")
         self.url = "https://"+plan.host+"/"+plan.repo+".git"
-        self.env = dict(PATH="/usr/bin:/bin",GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,
+        self.env = dict(PATH=TRUSTED_PATH,GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_TERMINAL_PROMPT="0",GIT_NO_REPLACE_OBJECTS="1",
                         GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
         # Only the fixed, allowlisted service name is embedded. Never interpolate the token.
         username = "x-access-token" if plan.provider=="github" else "oauth2"
         helper = sandbox/"askpass"
         key="hybrid-ai."+plan.provider
-        command=("/usr/bin/security find-generic-password -s "+key+" -w" if sys.platform=="darwin"
+        command=(f"/usr/bin/security find-generic-password -a hybrid-ai -s {key} -w 2>/dev/null "
+                 f"|| /usr/bin/security find-generic-password -s {key} -w" if sys.platform=="darwin"
                  else "/bin/cat "+shlex.quote(str(BASE/key)))
         helper.write_text('#!/bin/sh\ncase "$1" in\n*Username*) echo '+username+
-                          ';;\n*Password*) exec '+command+';;\n*) exit 1;;\nesac\n')
+                          ';;\n*Password*) '+command+';;\n*) exit 1;;\nesac\n')
         helper.chmod(0o700)
         self.env.update(GIT_ASKPASS=str(helper),LC_ALL="C")
 
     def run(self,*args):
         try:
-            result = subprocess.run(["/usr/bin/git","-c","core.hooksPath=/dev/null",
+            result = subprocess.run([git_bin(),"-c","core.hooksPath=/dev/null",
                                      "-c","http.followRedirects=false","-c","credential.helper=",*args],
                                     cwd=self.sandbox,env=self.env,capture_output=True,timeout=60)
         except (OSError,subprocess.TimeoutExpired):

@@ -5,7 +5,7 @@
 Chạy bộ cài đã cập nhật trong Terminal.
 
 ```zsh
-"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+"./dist/hybrid-ai-setup.sh"
 ```
 
 Chọn **16 → 5** để thử trong thư mục tạm. Demo dùng lại kết quả T1, chặn T3 khi hết ngân sách và mô phỏng lỗi khởi động lặp. Demo chạy cục bộ, không cần bot, API key hay VPS.
@@ -15,7 +15,7 @@ Chọn **16 → 3** để điều chỉnh thời gian chờ, đặt hạn mức,
 Các lệnh tương đương có thể chạy riêng trên từng worker.
 
 ```zsh
-p="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+p="./dist/hybrid-ai-setup.sh"
 "$p" ops demo
 "$p" ops status
 "$p" ops check

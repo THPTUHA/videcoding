@@ -189,6 +189,24 @@ class DashboardTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.app.api(action,params)
 
+    def test_alerts_and_studio_runtime_enable(self):
+        with self.queue.cv:
+            for i in range(12):
+                self.queue.replies.append(f"Ngân sách ngày đã đạt {i}%")
+        state = self.app.api("state", {})
+        self.assertEqual(len(state["alerts"]), 10)
+        self.assertEqual(state["alert_seq"], 12)
+        self.assertEqual(state["alerts"][-1], "Ngân sách ngày đã đạt 11%")
+        self.assertEqual(self.app.results, {})
+        settings = deploy.load_settings()
+        runtime = dict(profile="pytest", image="sha256:" + "a" * 64, manifest="b" * 64)
+        settings["projects"] = {"example": dict(root=str(self.repo), file="stats.py", studio=dict(runtime=runtime))}
+        deploy.save_json(deploy.SETTINGS, settings)
+        with patch("coding.docker") as docker_check, patch("deploy.configure") as configure:
+            self.app.api("enable", dict(name="example", root=str(self.repo)))
+            docker_check.assert_called_once_with(runtime=runtime)
+            configure.assert_called_once_with("code", ["enable", "example"])
+
     def test_locked_settings_and_changed_registration(self):
         settings = deploy.load_settings()
         settings["projects"] = {"example":dict(root=str(self.repo),file="stats.py")}

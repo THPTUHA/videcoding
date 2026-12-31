@@ -37,7 +37,7 @@ function icon(name) {
   svg.append(p);return svg;
 }
 $$("[data-i]").forEach(i=>i.append(icon(i.dataset.i)));
-let state,provider,selected=[],names=[],kind="review",filter="all",view="home",timer,busy=false,fileRequest=0;
+let state,provider,selected=[],names=[],kind="review",filter="all",view="home",timer,busy=false,fileRequest=0,seenAlertSeq=0;
 const modal=$("#modal"), body=$("#body"), actions=$("#actions"), project=$("#project");
 const labels={ready:"Chờ duyệt",approved:"Đã tạo nhánh",rejected:"Đã từ chối",failed:"Test lỗi"};
 async function api(path,data={}) {
@@ -276,7 +276,7 @@ async function pullDialog(id){
   }else{
     body.append(el("b","Đăng nháp từ Terminal trên Mac"),
       el("p","Lệnh này yêu cầu xác nhận riêng. Để duyệt thêm qua Telegram, thêm --telegram khi bot riêng đang chạy ở chế độ thật."),
-      el("pre",'"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh" pr publish '+id+' --live'));
+      el("pre",'./hybrid-ai-setup.sh pr publish '+id+' --live'));
   }
   body.append(el("b","Review Git diff"),el("p","Chỉ gửi diff đã duyệt. Báo cáo lưu trên Mac, không đưa lên PR/MR."));
   const ai=el("select");ai.setAttribute("aria-label","AI review Git diff");
@@ -314,6 +314,12 @@ async function sync(preferred){
     registry();await loadFiles();
   }
   if(!prev)renderModels();
+  const seq=Number.isInteger(state.alert_seq)?state.alert_seq:(Array.isArray(state.alerts)?state.alerts.length:0);
+  if(Array.isArray(state.alerts)&&seq>seenAlertSeq){
+    const count=Math.min(seq-seenAlertSeq,state.alerts.length);
+    toast(state.alerts.slice(-count).join(" · "));
+    seenAlertSeq=seq;
+  }
   renderTasks();jobs();
 }
 function renderPool(){

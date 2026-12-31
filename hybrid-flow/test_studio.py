@@ -76,13 +76,48 @@ class StudioTests(unittest.TestCase):
         for kind,path in dict(android="app/src/main/Home.kt",maven="src/main/App.java",
                              npm="src/page.tsx",pnpm="src/a.ts",pytest="stats.py").items():
             self.assertTrue(runtimes.editable(path,kind))
-        for path in ("FooTest.java","src/test/Foo.java","src/androidTest/Main.kt","build.gradle.kts",
-                     "x.spec.ts","foo.test.js","test_main.py","scripts/build.js","next.config.js"):
-            self.assertFalse(any(runtimes.editable(path,k) for k in runtimes.PROFILES))
+        for kind,path in (("unittest","latest.py"),("unittest","contest.py"),("unittest","testimonial.py"),
+                          ("unittest","inspect.py"),("npm","protest.ts"),("maven","Latest.java")):
+            self.assertTrue(runtimes.editable(path,kind),path)
+        for path in ("FooTest.java","FooTests.java","TestFoo.java","src/test/Foo.java","src/androidTest/Main.kt",
+                     "build.gradle.kts","x.spec.ts","foo.test.js","test_main.py","test.py","tests.py",
+                     "scripts/build.js","next.config.js","types.d.ts"):
+            self.assertFalse(any(runtimes.editable(path,k) for k in runtimes.PROFILES),path)
+
+    def test_junit_parser_and_pyproject_recipe(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = Path(tmp) / "target" / "surefire-reports"
+            reports.mkdir(parents=True)
+            # Single-line minified XML with 2 testcases and 1 skipped must pass.
+            (reports / "TEST-a.xml").write_text(
+                '<testsuite tests="2"><testcase name="a"/><testcase name="b"><skipped/></testcase></testsuite>'
+            )
+            res = subprocess.run(["/bin/sh", "-eu", "-c", runtimes.JUNIT], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("HYBRID_TESTS_PASSED", res.stdout)
+            # Second failing report must fail even though the first report passed.
+            (reports / "TEST-b.xml").write_text(
+                '<testsuite tests="1" failures="1"><testcase name="c"><failure/></testcase></testsuite>'
+            )
+            res = subprocess.run(["/bin/sh", "-eu", "-c", runtimes.JUNIT], cwd=tmp, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertNotIn("HYBRID_TESTS_PASSED", res.stdout)
+            # All-skipped suite must fail.
+            (reports / "TEST-b.xml").unlink()
+            (reports / "TEST-a.xml").write_text(
+                '<testsuite tests="1"><testcase name="a"><skipped/></testcase></testsuite>'
+            )
+            res = subprocess.run(["/bin/sh", "-eu", "-c", runtimes.JUNIT], cwd=tmp, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+        recipe = runtimes.recipe("pytest", {"pyproject.toml": b'[project]\ndependencies=["httpx>=0.27"]\n'})
+        self.assertIn("pyproject.toml", recipe)
+        self.assertIn("tomllib", recipe)
+        subprocess.run(["/bin/sh", "-n", "-c", recipe], check=True)
 
     def test_runtime_lock_and_archive(self):
         self.commit({"package.json":"{}","package-lock.json":"{}","src/index.js":"let x=1",
-                     "src/main.test.js":"test()","a.env":"secret","private.key":"secret",".npmrc":"secret"})
+                     "src/main.test.js":"test()",".eslintrc.json":"{}","a.env":"secret","private.key":"secret",".npmrc":"secret"})
         with patch("coding.engine",return_value=["docker"]),patch("runtimes.image_id",return_value="sha256:"+"a"*64):
             self.cfg["runtime"]=runtimes.prepare(self.root,"npm","local")
         self.entry["files"]=["src/index.js"]
@@ -91,10 +126,15 @@ class StudioTests(unittest.TestCase):
         payload,env=self.test.call_args.args
         self.assertEqual(env["profile"],"npm")
         with tarfile.open(fileobj=io.BytesIO(payload)) as tar:
-            self.assertEqual(set(tar.getnames()),{"package.json","package-lock.json","src/index.js","src/main.test.js"})
+            self.assertEqual(set(tar.getnames()),{"package.json","package-lock.json","src/index.js","src/main.test.js",".eslintrc.json"})
         self.commit({"package-lock.json":"{ }"})
         with self.assertRaisesRegex(ValueError,"Dependencies"):
             coding.request("demo",self.entry,req.files)
+        # Untrusted pip directives in requirements.txt must be blocked
+        for bad in (b"git+https://evil.invalid/pkg.git\n", b"--extra-index-url https://evil.invalid\n", b"-e .\n"):
+            with self.assertRaises(ValueError):
+                runtimes.recipe("pytest", {"requirements.txt": bad})
+        self.assertIn("--junitxml=/tmp/pytest-junit.xml", runtimes.command("pytest"))
 
     def test_docker_recipe(self):
         for kind in runtimes.MANIFESTS:
@@ -207,6 +247,11 @@ class StudioTests(unittest.TestCase):
         self.review.return_value='{"steps":["Fix average"],"tests":["Empty list"]}'
         self.assertIn("/implement_",send("/approve_"+key))
         self.propose.assert_not_called()
+        # Mismatched scope on /implement_ must not destroy the saved plan.
+        saved_content = self.worker.content
+        self.worker.content = {"stats.py": "other"}
+        self.assertIn("đã đổi",send("/implement_"+key))
+        self.worker.content = saved_content
         reply=send("/implement_"+key)
         self.assertIn("Review claude",reply)
         self.assertIn("6 lượt",reply)

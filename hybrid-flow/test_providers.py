@@ -144,7 +144,7 @@ class AdapterTest(unittest.TestCase):
         client.getresponse.return_value.read.return_value = json.dumps({
             "choices": [{"finish_reason": "stop","message":{"content":"OK","reasoning_content":"skip"}}]
         }).encode()
-        self.assertEqual(p.review("deepseek", "secret", "deepseek-flash", "review", "source"), "OK")
+        self.assertEqual(p.review("deepseek", "secret", "deepseek-chat", "review", "source"), "OK")
         conn.assert_called_once_with("api.deepseek.com", timeout=180)
         method, path, body, headers = client.request.call_args.args
         self.assertEqual((method, path), ("POST", "/chat/completions"))
@@ -152,14 +152,30 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer secret")
         client.getresponse.return_value.status = 429
         with self.assertRaisesRegex(RuntimeError, "HTTP 429"):
-            p.review("deepseek", "secret", "deepseek-flash", "review", "source")
+            p.review("deepseek", "secret", "deepseek-chat", "review", "source")
 
     @patch("providers.request_json")
     def test_gemini(self, request):
         request.return_value = {"candidates":[{"finishReason":"STOP", "content":{
             "parts":[{"thought":True,"text":"ignore"},{"text":"OK"}]}}]}
-        self.assertEqual(p.review("gemini", "secret", "gemini-3.5-flash", "review", "source"), "OK")
+        self.assertEqual(p.review("gemini", "secret", "gemini-2.5-flash", "review", "source"), "OK")
         self.assertEqual(request.call_args.args[3], {"x-goog-api-key": "secret"})
+
+    def test_default_models_and_sanitized_cli_error_log(self):
+        import deploy
+        cfg = p.Config()
+        self.assertEqual(cfg.models["deepseek"], "deepseek-chat")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "BASE", Path(tmp)):
+            p.log_cli_error("codex", 1, b"Error: unknown flag --bad\n", "normal prompt text")
+            p.log_cli_error("codex", 1, b"token=sk-1234567890abcdefghijklmno", "normal prompt")
+            p.log_cli_error("codex", 2, b"echoed SUPER_SECRET_PROMPT_FRAGMENT_12345", "SUPER_SECRET_PROMPT_FRAGMENT_12345")
+            log = Path(tmp) / "cli-errors.log"
+            text = log.read_text()
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertIn("unknown flag --bad", text)
+            self.assertNotIn("sk-1234567890", text)
+            self.assertNotIn("SUPER_SECRET_PROMPT", text)
+            self.assertEqual(text.count("(stderr redacted)"), 2)
 
     @patch("providers.request_json")
     def test_ollama(self, request):
@@ -176,6 +192,27 @@ class AdapterTest(unittest.TestCase):
             self.assertEqual(p.api_key("deepseek"), "test")
             self.assertNotIn("DEEPSEEK_API_KEY", p.cli_env())
             self.assertNotIn("GEMINI_API_KEY", p.cli_env())
+
+    def test_parse_json_and_json_mode(self):
+        self.assertEqual(p.parse_json('{"ok":1}'), {"ok": 1})
+        self.assertEqual(p.parse_json('```json\n{"ok":2}\n```'), {"ok": 2})
+        self.assertEqual(p.parse_json('  ```\n{"ok":3}\n```  '), {"ok": 3})
+        for bad in ('Here is JSON:\n```json\n{"ok":1}\n```', '```json\n{"a":1}\n```\n```json\n{"b":2}\n```', 'not json'):
+            with self.assertRaises(ValueError):
+                p.parse_json(bad)
+        with patch("providers.request_json") as req:
+            req.side_effect = [
+                {"choices": [{"finish_reason": "stop", "message": {"content": '{"edits":[]}'}}]},
+                {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"edits":[]}'}]}}]},
+                {"model_info": {"type": "qwen"}},
+                {"message": {"content": '{"edits":[]}'}, "done": True},
+            ]
+            p.propose("deepseek", "secret", "deepseek-chat", "fix", {"a.py": "x"})
+            self.assertEqual(req.call_args_list[0].args[2]["response_format"], {"type": "json_object"})
+            p.propose("gemini", "secret", "gemini-2.5-flash", "fix", {"a.py": "x"})
+            self.assertEqual(req.call_args_list[1].args[2]["generationConfig"]["responseMimeType"], "application/json")
+            p.propose("ollama", None, "qwen", "fix", {"a.py": "x"})
+            self.assertEqual(req.call_args_list[3].args[2]["format"], "json")
 
 
 if __name__ == "__main__":

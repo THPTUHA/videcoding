@@ -145,10 +145,24 @@ print('Sample review')
             unsafe.write_text("example")
             link = Path(tmp) / "source"
             link.symlink_to(unsafe)
-            for f in (link, unsafe):
+            leaked = Path(tmp) / "code.py"
+            leaked.write_text("key = 'AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz'")
+            for f in (link, unsafe, leaked):
                 with self.assertRaises(ValueError):
                     flow.snapshot(f)
             self.assertIn("average", flow.snapshot(flow.SAMPLE))
+
+    def test_telegram_malformed_and_oversized_response(self):
+        api = flow.Telegram("123456:" + "A" * 30)
+        with patch("flow.http.client.HTTPSConnection") as conn:
+            resp = conn.return_value.getresponse.return_value
+            resp.status = 200
+            resp.read.return_value = b"not-json"
+            with self.assertRaisesRegex(RuntimeError, "dữ liệu không hợp lệ"):
+                api.call("getMe")
+            resp.read.return_value = b"x" * 4_000_001
+            with self.assertRaisesRegex(RuntimeError, "quá lớn"):
+                api.call("getMe")
 
     def test_telegram_to_report(self):
         # Exercise polling, offset, private replies and CLI approval without HTTP or inference.

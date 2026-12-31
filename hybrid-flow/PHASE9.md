@@ -7,7 +7,7 @@ Một file `hybrid-ai-setup.sh` dùng được cho cả hai phía. Trên Linux, 
 Cần Docker Desktop đang chạy, Git, Python 3.9+ và mạng để tải các gói phần mềm nếu chưa có trong bộ nhớ đệm.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" cloud demo
 "$SETUP" cloud node-status
 ```
@@ -35,7 +35,7 @@ Docker lưu dữ liệu PostgreSQL trong volume riêng. Cấu hình và khóa n�
 Ví dụ dùng SSH alias `hybrid-vps`. Xác minh khóa máy chủ, đăng nhập bằng SSH key và bảo đảm phiên chạy nền có thể kết nối không cần nhập mật khẩu. Máy chủ SSH phải cho phép chuyển tiếp cục bộ, có thể giới hạn bằng `AllowTcpForwarding local` và `PermitOpen 127.0.0.1:18763` cho tài khoản worker. Không cần mở cổng nhận kết nối vào Mac.
 
 ```zsh
-SETUP="$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+SETUP="./dist/hybrid-ai-setup.sh"
 "$SETUP" update
 "$SETUP" cloud join hybrid-vps mac
 "$SETUP" project add app "$HOME/Code/app" --file stats.py

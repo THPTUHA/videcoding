@@ -3,7 +3,7 @@
 Mở Terminal trên Mac và chạy cùng bộ cài.
 
 ```zsh
-"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"
+"./dist/hybrid-ai-setup.sh"
 ```
 
 ## Khi chưa có VPS

@@ -164,6 +164,41 @@ class ControlTests(unittest.TestCase):
                 return False
             wait_for(reaped)
 
+    def test_pane_large_prompt_slow_cli_no_deadlock(self):
+        import socket
+        prompt = "x" * 120_000
+        script = "import sys, time; time.sleep(0.5); data = sys.stdin.read(); print(len(data))"
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as listener:
+            endpoint = tmp + "/ipc"
+            listener.bind(endpoint)
+            listener.listen(1)
+            listener.settimeout(5)
+            with subprocess.Popen(
+                [sys.executable, "-I", "-B", str(Path(sessions.__file__).resolve()), "pane", endpoint],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            ) as proc:
+                try:
+                    peer, _ = listener.accept()
+                    with peer, peer.makefile("rwb") as stream:
+                        peer.settimeout(5)
+                        sessions.packet(stream, dict(
+                            id=self.key, ai="codex", argv=[sys.executable, "-c", script],
+                            prompt=prompt, env=providers.cli_env(), wall=15,
+                        ))
+                        report = None
+                        for _ in range(40):
+                            sessions.packet(stream, "run")
+                            report = sessions.receive(stream)
+                            if report["state"] in ("done", "failed"):
+                                break
+                    self.assertEqual(proc.wait(5), 0)
+                    self.assertEqual(report["state"], "done")
+                    self.assertEqual(report["output"].strip(), str(len(prompt)))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+
     @unittest.skipUnless(shutil.which("tmux"),"tmux is optional")
     def test_cli_error_cleanup(self):
         with self.assertRaises(RuntimeError):

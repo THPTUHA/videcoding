@@ -31,7 +31,7 @@ def plan(worker,item):
     prompt=issues.PROMPT+json.dumps(dict(title=studio.context(req.studio,name,item.task),
                                         files=list(req.files)),ensure_ascii=False)
     raw=metering.invoke(worker,item.key,name,"plan",providers.complete,name,worker.ready[name],
-                        worker.config.models[name],prompt,project=req.project)
+                        worker.config.models[name],prompt,project=req.project,kw={"json_mode":True})
     result=issues.task_text(raw)
     if not guard.valid_task(" ".join(result.splitlines())):
         raise ValueError("Kế hoạch không hợp lệ.")
@@ -67,9 +67,9 @@ def review(worker,item,folder,ai,index):
     worker.progress(f"Review độc lập · {ai} · lần {index+1}")
     verify(req)
     raw=metering.invoke(worker,item.key,ai,"review",providers.complete,ai,worker.ready[ai],
-                        worker.config.models[ai],prompt,unit="audit-"+str(index)+"-"+guard.fingerprint(patch),project=req.project)
+                        worker.config.models[ai],prompt,unit="audit-"+str(index)+"-"+guard.fingerprint(patch),project=req.project,kw={"json_mode":True})
     try:
-        result=json.loads(raw)
+        result=providers.parse_json(raw)
         if (set(result)!={"verdict","reason"} or result["verdict"] not in ("pass","fix")
                 or not guard.valid_task(result["reason"])):
             raise ValueError()

@@ -5,7 +5,7 @@ Tính năng này mặc định tắt. Khi bật, mỗi lượt Codex hoặc Clau
 ## Thử ngay trên Mac
 
 ```bash
-bash "$HOME/Downloads/AnhNH/hybrid-ai-setup.sh" sessions demo
+bash "./dist/hybrid-ai-setup.sh" sessions demo
 ```
 
 Lệnh tạo phiên tmux thật với chương trình Python mô phỏng Codex, thử tạm dừng, tiếp tục và dừng, sau đó dọn phiên. Không cần Telegram, API key, VPS hoặc dự án Git. Cấu hình hiện tại được giữ nguyên.

@@ -5,14 +5,14 @@
 Chạy lệnh sau trên Mac có Docker đang hoạt động.
 
 ~~~zsh
-"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh" cloud demo
+"./dist/hybrid-ai-setup.sh" cloud demo
 ~~~
 
 Bài thử tạo Hub và PostgreSQL tạm, dùng Git thật, mô phỏng Telegram và phản hồi của AI. Nếu máy thiếu image Python đã ghim, dùng `code prepare` với cùng script trước khi chạy lại để thử cả phần unittest trong Docker. Dữ liệu và container của demo được dọn sau khi kết thúc.
 
 ## Bật cho worker Cloud hoặc Hybrid
 
-1. Chạy `"$HOME/Downloads/AnhNH/hybrid-ai-setup.sh"`. Trên Mac đã cài, chọn **1 → 3** cho Hybrid hoặc **1 → 2** cho Cloud. Với Hub cũ, cập nhật cả Hub và worker. Hai bên cần cùng phiên bản để hiểu kế hoạch và quyền mới.
+1. Chạy `"./dist/hybrid-ai-setup.sh"`. Trên Mac đã cài, chọn **1 → 3** cho Hybrid hoặc **1 → 2** cho Cloud. Với Hub cũ, cập nhật cả Hub và worker. Hai bên cần cùng phiên bản để hiểu kế hoạch và quyền mới.
 2. Chọn AI, repo Git và các file Python đã commit. Bật quyền sửa và chọn các AI được phép cho từng dự án. Với AI thật, bật quyền gửi kết quả về Hub và Telegram. Quyền tạo nhánh và đăng PR/MR nháp là hai lựa chọn riêng.
 3. Chọn **2 hoặc 3 tác vụ song song** nếu máy đủ tài nguyên. Mặc định có thể là 1. Mỗi task kiểm thử dùng một container riêng. Đặt hạn mức đủ cho số lượt AI dự kiến. Hạn mức dùng chung với các việc khác trên cùng máy.
 4. Dùng bot riêng, vào chat cá nhân của chủ bot và gửi `/workers`. Các ví dụ dưới đây dùng worker `mac`, dự án `app`. Thay bằng tên đã đăng ký.
